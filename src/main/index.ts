@@ -112,7 +112,7 @@ import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { registerFilesIpc } from './ipc-files'
-import { FileGuard, systemFolders } from './files/guard'
+import { FileGuard, oneDriveFolders, systemFolders } from './files/guard'
 import { FolderStore, FILE_ACCESS_FILE } from './files/store'
 import { AccessLog, FILE_ACCESS_LOG } from './files/access-log'
 import { FileExplorer } from './files/explorer'
@@ -1090,7 +1090,14 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     systemDirs: layout ? [] : systemFolders(process.env),
     folders: () => fileFolders.store?.list() ?? []
   })
-  const folderStore = new FolderStore(join(dataDir, FILE_ACCESS_FILE), [dataDir], fileGuard)
+  const folderStore = new FolderStore(
+    join(dataDir, FILE_ACCESS_FILE),
+    [dataDir],
+    fileGuard,
+    Date.now,
+    // The AI never reads a folder in OneDrive (Phase 12b; none in fixtures mode).
+    layout ? [] : oneDriveFolders(process.env)
+  )
   fileFolders.store = folderStore
   await folderStore.load()
   const accessLog = new AccessLog(join(dataDir, FILE_ACCESS_LOG), [dataDir])

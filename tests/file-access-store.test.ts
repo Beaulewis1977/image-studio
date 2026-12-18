@@ -27,14 +27,14 @@ const codeOf = async (p: Promise<unknown>): Promise<string> => {
   }
 }
 
-function newStore(now = () => 1000): FolderStore {
+function newStore(now = () => 1000, oneDrive: string[] = []): FolderStore {
   const s: { store?: FolderStore } = {}
   guard = new FileGuard({
     dataDir: data,
     systemDirs: [join(root, 'Windows')],
     folders: () => s.store?.list() ?? []
   })
-  s.store = new FolderStore(join(data, FILE_ACCESS_FILE), [data], guard, now)
+  s.store = new FolderStore(join(data, FILE_ACCESS_FILE), [data], guard, now, oneDrive)
   return s.store
 }
 
@@ -259,6 +259,41 @@ describe('approved folders', () => {
       await expect(store.setAi(art.id, true)).rejects.toThrow()
       expect(store.aiOn(art.id)).toBe(false)
       await rmdir(file)
+    })
+
+    it('never on for a folder in OneDrive (its folders, or a folder named like OneDrive’s on the path); one on at start is turned off, with a note', async () => {
+      for (const d of ['OneDrive/Cards', 'OneDrive - Contoso/Work', 'Elsewhere/Synced'])
+        await mkdir(join(root, d), { recursive: true })
+      // Before: approved, and "The AI may read" on (as an older start left it).
+      const synced = await store.add(join(root, 'Elsewhere', 'Synced'))
+      const work = await store.add(join(root, 'OneDrive - Contoso', 'Work'))
+      const art = await store.add(join(root, 'Art'))
+      await store.setAi(art.id, true)
+      await store.idle()
+      const file = join(data, FILE_ACCESS_FILE)
+      const saved = JSON.parse(await readFile(file, 'utf8')) as { ai: string[] }
+      await writeFile(file, JSON.stringify({ ...saved, ai: [synced.id, work.id, art.id] }))
+      // This PC's OneDrive is Elsewhere/Synced's parent (its environment variable).
+      const again = newStore(() => 1000, [join(root, 'Elsewhere')])
+      await again.load()
+      expect(again.aiFolders().map((f) => f.id)).toEqual([art.id])
+      for (const f of [synced, work]) {
+        expect(again.aiOn(f.id)).toBe(false)
+        expect(again.aiNote(f.id)).toMatch(
+          /^“The AI may read” was turned off\. The AI can’t read a folder in OneDrive/
+        )
+        expect(await codeOf(again.setAi(f.id, true))).toBe('ai-onedrive')
+        expect(again.aiOn(f.id)).toBe(false)
+      }
+      expect(again.aiNote(art.id)).toBeUndefined()
+      // Written when the app quits: only the folder outside OneDrive is on.
+      await again.flush()
+      expect(JSON.parse(await readFile(file, 'utf8')).ai).toEqual([art.id])
+      // One approved now in OneDrive: never on, with the note (not "turned off").
+      const cards = await again.add(join(root, 'OneDrive', 'Cards'))
+      expect(await codeOf(again.setAi(cards.id, true))).toBe('ai-onedrive')
+      expect(again.aiNote(cards.id)).toMatch(/^The AI can’t read a folder in OneDrive/)
+      await again.idle()
     })
 
     it('off whose save fails says so, stays off, and is saved again when the app quits', async () => {

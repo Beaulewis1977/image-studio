@@ -141,7 +141,8 @@ const info = (f: StubFolder): FolderInfo => ({
   addedAt: f.addedAt,
   state: f.state,
   ...(f.problem ? { problem: f.problem } : {}),
-  ai: f.ai
+  ai: f.ai,
+  ...(f.aiNote ? { aiNote: f.aiNote } : {})
 })
 
 export function filesApi(

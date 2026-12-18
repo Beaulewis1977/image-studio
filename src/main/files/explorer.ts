@@ -227,7 +227,8 @@ export class FileExplorer {
       addedAt: f.addedAt,
       state: s.state,
       ...(s.state !== 'ok' && s.code ? { problem: REFUSED[s.code] } : {}),
-      ai: this.d.folders.aiOn(f.id)
+      ai: this.d.folders.aiOn(f.id),
+      ...(this.d.folders.aiNote(f.id) ? { aiNote: this.d.folders.aiNote(f.id) } : {})
     }
   }
 
@@ -283,6 +284,8 @@ export class FileExplorer {
       void this.d.log.add({ action: on ? 'ai-on' : 'ai-off', folderId: id, folder: r.folder.name })
       return { ok: true, folder: await this.info(r.folder), saved: r.saved }
     } catch (err) {
+      // A folder in OneDrive: refused, and logged (round 1 of the review).
+      if (err instanceof FileAccessError) return this.fail(err, 'switch', id)
       log.warn(`“The AI may read” couldn’t be saved: ${(err as Error)?.message}`)
       return {
         ok: false,

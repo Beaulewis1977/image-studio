@@ -172,6 +172,7 @@ beforeEach(async () => {
         return folder ? { folder, saved: true } : null
       },
       aiOn: (id: string) => aiIds.has(id) && folders.some((f) => f.id === id),
+      aiNote: () => undefined,
       setAi: async (id: string, on: boolean) => {
         const folder = folders.find((f) => f.id === id)
         if (!folder) return null

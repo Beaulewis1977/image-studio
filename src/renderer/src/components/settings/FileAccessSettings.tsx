@@ -138,13 +138,21 @@ export function ApprovedFolders() {
                   <label className="mt-1.5 flex items-center gap-2 text-xs">
                     <Switch
                       checked={f.ai}
-                      disabled={switching === f.id}
+                      disabled={switching === f.id || !!f.aiNote}
                       onCheckedChange={(on) => void setAi(f, on)}
                       aria-label={`The AI may read ${f.name}`}
                       data-ai-switch
                     />
                     The AI may read
                   </label>
+                  {f.aiNote && (
+                    <div
+                      className="mt-0.5 text-2xs leading-relaxed text-muted-foreground"
+                      data-ai-note
+                    >
+                      {f.aiNote}
+                    </div>
+                  )}
                 </div>
                 <Button
                   size="sm"

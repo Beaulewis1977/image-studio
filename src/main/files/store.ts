@@ -31,11 +31,11 @@
 import { randomBytes } from 'node:crypto'
 import { basename } from 'node:path'
 import { z } from 'zod'
-import { MAX_FOLDERS, type ApprovedFolder } from '@shared/files'
+import { MAX_FOLDERS, REFUSED, type ApprovedFolder } from '@shared/files'
 import { JsonStore } from '../core/json-store'
 import { log } from '../core/logger'
 import { isInside } from '../core/safe-paths'
-import { FileAccessError, type FileGuard } from './guard'
+import { FileAccessError, inOneDrive, type FileGuard } from './guard'
 
 export const FILE_ACCESS_FILE = 'file-access.json'
 
@@ -112,12 +112,16 @@ export class FolderStore {
   private unsaved = false
   /** Being turned on for the AI: not on until its save is done. */
   private readonly pendingAi = new Set<string>()
+  /** "The AI may read" was on for these at start, and they're in OneDrive: turned off (their note says so). */
+  private readonly turnedOff = new Set<string>()
 
   constructor(
     path: string,
     roots: readonly string[],
     private readonly guard: FileGuard,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    /** OneDrive's folders on this PC (oneDriveFolders): the AI never reads a folder in them. */
+    private readonly oneDrive: readonly string[] = []
   ) {
     this.store = new JsonStore<FileAccessFile>(path, roots, empty, { parse: parseFolders })
   }
@@ -152,7 +156,12 @@ export class FolderStore {
       kept.push(f)
     }
     this.store.value.folders = kept
-    const ai = (this.store.value.ai ?? []).filter((id) => kept.some((f) => f.id === id))
+    const listed = (this.store.value.ai ?? []).filter((id) => kept.some((f) => f.id === id))
+    // A folder in OneDrive (round 1 of the review): turned off, with a note,
+    // and written so the next time it's saved (and when the app quits).
+    for (const id of listed) if (this.inOneDrive(id)) this.turnedOff.add(id)
+    const ai = listed.filter((id) => !this.turnedOff.has(id))
+    if (this.turnedOff.size) this.unsaved = true
     if (ai.length) this.store.value.ai = ai
     else delete this.store.value.ai
   }
@@ -231,13 +240,27 @@ export class FolderStore {
     })
   }
 
-  /** The AI may read this approved folder (Phase 12b). */
+  /** The AI may read this approved folder (Phase 12b): never one in OneDrive. */
   aiOn(id: string): boolean {
     return (
       !this.pendingAi.has(id) &&
       (this.store.value.ai ?? []).includes(id) &&
-      this.list().some((f) => f.id === id)
+      this.list().some((f) => f.id === id) &&
+      !this.inOneDrive(id)
     )
+  }
+
+  /** The folder is in OneDrive (by its path as approved or its real path): the AI never reads it. */
+  inOneDrive(id: string): boolean {
+    const f = this.store.value.folders.find((x) => x.id === id)
+    return !!f && inOneDrive([f.path, f.real], this.oneDrive)
+  }
+
+  /** Why "The AI may read" can't be on for this folder (in OneDrive), or nothing. */
+  aiNote(id: string): string | undefined {
+    if (!this.inOneDrive(id)) return undefined
+    const why = REFUSED['ai-onedrive']
+    return this.turnedOff.has(id) ? `“The AI may read” was turned off. ${why}` : why
   }
 
   /** The approved folders the AI may read, in the list's order. */
@@ -255,6 +278,8 @@ export class FolderStore {
   setAi(id: string, on: boolean): Promise<{ folder: ApprovedFolder; saved: boolean } | null> {
     const folder = this.list().find((f) => f.id === id) ?? null
     if (!folder) return Promise.resolve(null)
+    // Never on for a folder in OneDrive (round 1 of the review).
+    if (on && this.inOneDrive(id)) return Promise.reject(new FileAccessError('ai-onedrive'))
     const without = (): string[] => (this.store.value.ai ?? []).filter((x) => x !== id)
     if (!on) {
       // Off now: the next file tool call is refused, whatever the disk does.

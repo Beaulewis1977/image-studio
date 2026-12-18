@@ -74,6 +74,8 @@ export interface FolderInfo {
   problem?: string
   /** The AI's file tools may use it (Phase 12b; off until you turn it on). */
   ai: boolean
+  /** Why "The AI may read" can't be on for it (a folder in OneDrive; turned off at start if it was on). */
+  aiNote?: string
 }
 
 export type EntryKind = 'folder' | 'file' | 'link' | 'shortcut'
@@ -405,6 +407,7 @@ export type RefusalCode =
   | 'ai-request'
   | 'online-only'
   | 'ai-kind'
+  | 'ai-onedrive'
 
 /** The words for each refusal (some get the folder's name or the size added by the caller). */
 export const REFUSED: Record<RefusalCode, string> = {
@@ -451,5 +454,7 @@ export const REFUSED: Record<RefusalCode, string> = {
     'The chat model’s request wasn’t one the file tools take (a folder it may read, names below it), so nothing was read.',
   'online-only':
     'This file is probably online-only (OneDrive): reading it would download it, so the AI doesn’t read it. Make it available on this PC first.',
-  'ai-kind': 'The AI can read text files only.'
+  'ai-kind': 'The AI can read text files only.',
+  'ai-onedrive':
+    'The AI can’t read a folder in OneDrive: a small file there may be online-only, and the app can’t tell without downloading it. Copy the files to a folder outside OneDrive and approve that one.'
 }

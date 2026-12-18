@@ -144,6 +144,32 @@ export function systemFolders(env: NodeJS.ProcessEnv): string[] {
   return [...new Set(out.filter((p): p is string => !!p && isAbsolute(p)))]
 }
 
+/**
+ * OneDrive's own folders on this PC, from its environment variables
+ * (OneDrive, OneDriveConsumer, OneDriveCommercial). Phase 12b.
+ */
+export function oneDriveFolders(env: NodeJS.ProcessEnv): string[] {
+  const out = [env.OneDrive, env.OneDriveConsumer, env.OneDriveCommercial]
+  return [...new Set(out.filter((p): p is string => !!p && isAbsolute(p)))]
+}
+
+/** The name OneDrive gives its own folder ("OneDrive", "OneDrive - Contoso"). */
+const ONEDRIVE_NAME = /^onedrive(?:\s*-\s*.+)?$/i
+
+/**
+ * A folder in OneDrive (Phase 12b, round 1 of the review): inside one of
+ * OneDrive's folders, or with a folder named like OneDrive's own on its path.
+ * A small online-only file there can't be told from one on the disk without
+ * native code (it takes no room either way), and reading it would download
+ * it before your OK: so the AI never reads a folder in OneDrive.
+ */
+export function inOneDrive(paths: readonly string[], oneDrive: readonly string[]): boolean {
+  return paths.some(
+    (p) =>
+      oneDrive.some((d) => isInside(p, d)) || p.split(/[\\/]/).some((n) => ONEDRIVE_NAME.test(n))
+  )
+}
+
 /** Probably online-only (OneDrive Files On-Demand): bigger than a few KB, with no room taken on the disk. */
 export function isOnlineOnly(st: BigIntStats): boolean {
   return st.isFile() && st.size >= BigInt(ONLINE_ONLY_MIN_BYTES) && st.blocks === 0n

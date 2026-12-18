@@ -142,6 +142,28 @@ describe('Settings → File access', () => {
     }
   })
 
+  it('a folder in OneDrive: its switch can’t be turned on, and its note says why (Phase 12b)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await setFiles(page, `files.folders[1].aiNote = 'The AI can’t read a folder in OneDrive.'`)
+      await openFileAccess(page)
+      const notes = page.getByRole('switch', { name: 'The AI may read Notes', exact: true })
+      await expect.poll(() => notes.isDisabled()).toBe(true)
+      expect(await notes.getAttribute('aria-checked')).toBe('false')
+      expect(await page.locator('[data-ai-note]').allTextContents()).toEqual([
+        'The AI can’t read a folder in OneDrive.'
+      ])
+      expect(
+        await page.getByRole('switch', { name: 'The AI may read Art', exact: true }).isDisabled()
+      ).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('nothing here is ever reset, and search finds it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { fileFolders: true })
