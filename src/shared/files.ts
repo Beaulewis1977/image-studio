@@ -340,6 +340,7 @@ export type RefusalCode =
   | 'not-a-file'
   | 'too-large'
   | 'changed'
+  | 'folder-changed'
   | 'removed'
   | 'mismatch'
   | 'unreadable'
@@ -374,6 +375,8 @@ export const REFUSED: Record<RefusalCode, string> = {
   'not-a-file': 'That isn’t a file.',
   'too-large': 'The file is too large to read here.',
   changed: 'The file changed while it was being read: try again.',
+  'folder-changed':
+    'This folder changed while it was being read (moved, replaced or swapped for a link), so nothing from it was kept: try again.',
   removed: 'The folder was removed from File access while it was being read: nothing was kept.',
   mismatch: 'This file changed since its preview: look at it again.',
   unreadable: 'It couldn’t be read.'

@@ -9,7 +9,7 @@
 // and hold a folder's read until the test lets it go.
 
 import { createHash } from 'node:crypto'
-import { link, mkdir, rename, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, rename, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachResult } from '../src/shared/api'
@@ -24,7 +24,13 @@ const fsHook = vi.hoisted(() => ({
   /** Paths that look online-only (no room taken on the disk). */
   online: new Set<string>(),
   /** The next readdir of a path ending with this waits (reached() first). */
-  holdDir: null as null | { suffix: string; reached: () => void; release: Promise<void> }
+  holdDir: null as null | { suffix: string; reached: () => void; release: Promise<void> },
+  /** The next readdir of a path ending with `suffix`: `before` runs first, `after` once it's read. */
+  aroundDir: null as null | {
+    suffix: string
+    before?: () => Promise<void>
+    after?: () => Promise<void>
+  }
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -50,8 +56,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         h.reached()
         await h.release
       }
+      const around = fsHook.aroundDir && String(p).endsWith(fsHook.aroundDir.suffix)
+      const a = around ? fsHook.aroundDir : null
+      if (a) fsHook.aroundDir = null
+      await a?.before?.()
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (real.readdir as any)(p, ...rest)
+      const out = await (real.readdir as any)(p, ...rest)
+      await a?.after?.()
+      return out
     }) as typeof real.readdir
   }
 })
@@ -119,6 +131,7 @@ beforeEach(async () => {
   fsHook.opened = []
   fsHook.online.clear()
   fsHook.holdDir = null
+  fsHook.aroundDir = null
   explorer = new FileExplorer({
     guard,
     folders: { list: () => folders } as never,
@@ -136,6 +149,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   fsHook.holdDir = null
+  fsHook.aroundDir = null
   await db.flush()
   await removeTemp(root)
 })
@@ -194,7 +208,28 @@ describe('listing', () => {
     await rename(join(art, 'Cards'), join(art, 'Cards-old'))
     await symlink(join(root, 'Outside'), join(art, 'Cards'), 'junction')
     release()
-    expect(await listing).toMatchObject({ ok: false, code: 'link' })
+    expect(await listing).toMatchObject({ ok: false, code: 'folder-changed' })
+  })
+
+  it('drops a listing whose folder was swapped while it was read, even for a plain folder again', async () => {
+    // Cards is a junction to Outside while it's read, then a new plain folder:
+    // its path checks pass again afterwards, its identity doesn't.
+    fsHook.aroundDir = {
+      suffix: 'Cards',
+      before: async () => {
+        await rename(join(art, 'Cards'), join(art, 'Cards-old'))
+        await symlink(join(root, 'Outside'), join(art, 'Cards'), 'junction')
+      },
+      after: async () => {
+        await rmdir(join(art, 'Cards'))
+        await mkdir(join(art, 'Cards'))
+      }
+    }
+    expect(await explorer.list(ID, ['Cards'])).toMatchObject({ ok: false, code: 'folder-changed' })
+    const lines = await accessLog.list()
+    expect(lines.map((e) => [e.tried, e.code])).toEqual([['list', 'folder-changed']])
+    // The folder there now is listed as itself.
+    expect((await okList(['Cards'])).entries).toEqual([])
   })
 })
 
@@ -208,6 +243,19 @@ describe('search', () => {
     const keys = await explorer.search(ID, [], 'ssh')
     expect(keys.ok && keys.result.hits).toEqual([])
     expect((await explorer.search(ID, [], '  ')).ok).toBe(true)
+  })
+
+  it('drops the whole search when a folder in it was swapped for a link while it was read', async () => {
+    fsHook.aroundDir = {
+      suffix: 'Cards',
+      before: async () => {
+        await rename(join(art, 'Cards'), join(art, 'Cards-old'))
+        await symlink(join(root, 'Outside'), join(art, 'Cards'), 'junction')
+      }
+    }
+    const r = await explorer.search(ID, [], 'fox')
+    expect(r).toMatchObject({ ok: false, code: 'folder-changed' })
+    expect(JSON.stringify(r)).not.toContain('fox outside')
   })
 
   it('stops at 500 results', async () => {

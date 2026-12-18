@@ -11,7 +11,9 @@
 //   date (never readdir's own kinds: Windows reports every reparse point,
 //   OneDrive's files included, as a link there); links, junctions and
 //   shortcuts are listed, never followed; key and credential names and names
-//   the app can't use are left out (counted);
+//   the app can't use are left out (counted); each folder's identity (volume
+//   and file id) and real path are checked just before it's read and again
+//   after: a folder swapped meanwhile drops the listing or the whole search;
 // - thumbnails: PNG, JPEG, WebP and GIF up to 64 MB, made by the gallery's
 //   worker window and kept in memory only (never written to the disk), never
 //   for a file that looks online-only unless you asked;
@@ -123,6 +125,28 @@ function entryOf(name: string, st: BigIntStats): FileEntry | null {
 /** A name the page may list: one the guard would take, and not a key or credential. */
 const listable = (name: string): boolean => !nameProblem(name) && !isCredentialName(name)
 
+/** A folder's identity: its volume and file id. */
+const identityOf = (st: BigIntStats): string => `${st.dev}:${st.ino}`
+
+/**
+ * A folder as it is on the disk now: its identity, if it's a plain folder
+ * (not a link) whose real path is still exactly `path`; else null.
+ */
+async function folderNow(path: string): Promise<string | null> {
+  const st = await lstat(path, { bigint: true }).catch(() => null)
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null
+  if ((await realpath(path).catch(() => null)) !== path) return null
+  return identityOf(st)
+}
+
+/**
+ * The folder read is still the one recorded before (`was`: its identity) at
+ * its own real path; else what was read from it is dropped and it's refused.
+ */
+async function sameFolder(path: string, was: string): Promise<void> {
+  if ((await folderNow(path)) !== was) throw new FileAccessError('folder-changed')
+}
+
 function tooLargeWords(type: FileType): string {
   if (type === 'text') return 'Too large to preview or attach (text files: at most 1 MB).'
   if (type === 'pdf') return 'Too large to attach (PDFs: at most 10 MB).'
@@ -226,6 +250,11 @@ export class FileExplorer {
   async list(id: string, names: string[]): Promise<FileResult<{ listing: FolderListing }>> {
     try {
       const r = await this.d.guard.resolve(id, names, 'folder')
+      // The folder resolve() found (its identity), at its own real path, just
+      // before it's read and again after its names and their lstat: a swap in
+      // between (for a link, or another folder) drops the listing.
+      const was = identityOf(r.st)
+      await sameFolder(r.path, was)
       const all = await readdir(r.path)
       const entries: FileEntry[] = []
       let hidden = 0
@@ -250,7 +279,8 @@ export class FileExplorer {
           entries.push(e)
         }
       }
-      // Still the folder it was (not swapped for a link while it was read), still approved.
+      await sameFolder(r.path, was)
+      // Still where its names say, still approved.
       await this.d.guard.resolve(id, names, 'folder')
       return { ok: true, listing: { folderId: id, names, entries, hidden, truncated } }
     } catch (err) {
@@ -277,13 +307,16 @@ export class FileExplorer {
       const hits: SearchHit[] = []
       let looked = 0
       let stopped = false
-      const queue: { path: string; names: string[]; level: number }[] = [
-        { path: r.path, names, level: 0 }
+      // Each folder with its identity as it was found (resolve(), or its
+      // parent's listing): checked at its own real path just before it's
+      // read and again after its names and their lstat. A swap in between
+      // (for a link, or another folder) drops the whole search.
+      const queue: { path: string; names: string[]; level: number; was: string }[] = [
+        { path: r.path, names, level: 0, was: identityOf(r.st) }
       ]
-      walk: while (queue.length) {
+      while (queue.length && !stopped) {
         const dir = queue.shift()!
-        // Still where its names say (a link swapped in since its lstat isn't followed).
-        if ((await realpath(dir.path).catch(() => null)) !== dir.path) continue
+        await sameFolder(dir.path, dir.was)
         const list = await readdir(dir.path).catch(() => [] as string[])
         for (let i = 0; i < list.length; i += BATCH) {
           if (seq !== this.searchSeq)
@@ -294,7 +327,7 @@ export class FileExplorer {
             this.now() - started > SEARCH_LIMITS.ms
           ) {
             stopped = true
-            break walk
+            break
           }
           const part = list.slice(i, i + BATCH)
           looked += part.length
@@ -324,9 +357,15 @@ export class FileExplorer {
               dir.level + 1 < SEARCH_LIMITS.levels &&
               at.length < MAX_LEVELS
             )
-              queue.push({ path: join(dir.path, n), names: at, level: dir.level + 1 })
+              queue.push({
+                path: join(dir.path, n),
+                names: at,
+                level: dir.level + 1,
+                was: identityOf(sts[k]!)
+              })
           }
         }
+        await sameFolder(dir.path, dir.was)
       }
       if (!this.d.guard.stillApproved(r)) throw new FileAccessError('removed')
       return { ok: true, result: { hits, stopped } }
