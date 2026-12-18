@@ -138,13 +138,17 @@ const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
     'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.',
   charged:
-    'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.'
+    'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.',
+  files:
+    'Not run: a folder this reply read from may no longer be read (Settings → File access), so it stopped. Nothing more was sent.'
 }
 const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
     'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
   charged:
-    'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
+    'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
+  files:
+    'Not done (nothing was sent): the user’s folder access changed, so this reply ends here. Don’t call any tool again in this reply.'
 }
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
@@ -753,6 +757,9 @@ export class ToolRunner {
             ...(t.file ? { file: { ...t.file, sent: result.fileSent ?? true } } : {})
           }
         })
+        // What went from your folders: every later request in this reply
+        // carries it, so its folder is checked again before each one.
+        if (fileCard && result.fileSent) (live.fileReads ??= []).push(() => fileCard.allowed(args))
         await h.paid.settle(sid, rt, asstId, job.id, cost, {
           keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
         })

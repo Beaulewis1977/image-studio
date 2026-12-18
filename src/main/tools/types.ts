@@ -264,6 +264,11 @@ export interface FileCardSpec<A> {
   }
   /** You chose Cancel (or the reply was stopped): logged; nothing was sent. `info`: the card as it was shown. */
   cancelled(args: A, ctx: ToolCallCtx, info: FileCardInfo): void
+  /**
+   * Its folder is still approved, with "The AI may read" on: what it sent may
+   * go again in the reply's later requests (checked before each one).
+   */
+  allowed(args: A): boolean
   /** The tools one Cancel turns off for the rest of the reply. */
   group: readonly string[]
   /** What the chat model is told on Cancel. */

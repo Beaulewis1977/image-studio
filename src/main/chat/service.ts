@@ -354,10 +354,18 @@ export const LIMITS_STOPPED =
  */
 export const CHARGED_STOPPED =
   'A request in this reply failed and may have been charged, so this reply stopped here: nothing was asked for again. Send a new message to try again.'
+/**
+ * A reply stopped because a folder it read from (and sent) was turned off or
+ * removed in Settings → File access (Phase 12b, round 1 of the review): its
+ * next request would have carried what was read, so it isn't sent.
+ */
+export const FILES_CHANGED =
+  'Folder access changed: nothing more was sent. A folder this reply read from was turned off or removed in Settings → File access, so this reply stopped here.'
 /** The note a reply gets when it ends after a step, by why (Live.endsAfterStep). */
 const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits: LIMITS_STOPPED,
-  charged: CHARGED_STOPPED
+  charged: CHARGED_STOPPED,
+  files: FILES_CHANGED
 }
 
 /**
@@ -2680,6 +2688,11 @@ export class ChatService {
     return null
   }
 
+  /** Every folder this reply sent something from may still be read (Phase 12b). */
+  private filesStillAllowed(live: Live): boolean {
+    return (live.fileReads ?? []).every((ok) => ok())
+  }
+
   /** A "Send now" message is waiting to go in at the next step. */
   private steerWaiting(rt: Runtime): boolean {
     return rt.log.list().some((m) => m.role === 'user' && m.status === 'queued' && m.steer)
@@ -3685,6 +3698,9 @@ export class ChatService {
       const step = stepBase + round
       this.replyStep.set(asstId, step)
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
+      // What this reply sent from your folders (Phase 12b) goes in every later
+      // request: a folder turned off or removed since, and it ends here.
+      if (round > 0 && !this.filesStillAllowed(live)) live.endsAfterStep ??= 'files'
       // The final limits check refused a tool's send (1.8.3), or a paid tool
       // call failed and may have been charged (1.9.2): the reply ends here,
       // between steps (what it already did is kept); a new message is needed.
@@ -3894,6 +3910,16 @@ export class ChatService {
             // A limit changed: the reply ends after the steps it made (as a refused tool's send, 1.8.3).
             if (!live.abort.signal.aborted) live.endsAfterStep ??= 'limits'
             throw err
+          }
+          // What it sent from your folders goes in this request too (Phase
+          // 12b): a folder turned off or removed meanwhile (a Next step card
+          // waiting for your OK, say), and nothing is sent.
+          if (!this.filesStillAllowed(live)) {
+            live.endsAfterStep ??= 'files'
+            throw new ProviderError(
+              appError('bad_request', 'Folder access changed', FILES_CHANGED),
+              'no'
+            )
           }
         }
       let outcome: ChatOutcome

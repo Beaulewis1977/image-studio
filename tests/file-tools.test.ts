@@ -37,7 +37,7 @@ import { pdf } from './doc-fixtures'
 import { inspectImage } from '../src/main/edits/inspect'
 import { sampleGif } from '../src/main/fixtures/gif'
 import { chatChanged, until } from './until'
-import { requestBound, requestSize } from '../src/main/chat/service'
+import { FILES_CHANGED, requestBound, requestSize } from '../src/main/chat/service'
 import type { ChatRequest, ContextImage } from '../src/main/providers/types'
 
 type Json = Record<string, unknown>
@@ -511,6 +511,68 @@ describe('list_folder', () => {
     expect(last).toMatchObject({ status: 'refused' })
     expect(last.note).toMatch(/20 file requests already/)
     expect((await lines(e))[0]).toMatchObject({ by: 'ai', action: 'refused', code: 'ai-limit' })
+  })
+})
+
+describe('a folder turned off or removed after something from it was sent', () => {
+  it('turned off while another card waits: the next request (which would carry it) isn’t sent; the reply says so', async () => {
+    const e = await setup('off-after')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(
+        'Two looks\nfcall@0 list_folder {"folder":"Art","path":null}\nfcall@0 search_files {"folder":"Art","path":null,"query":"fox"}'
+      )
+    )
+    const first = await cardIn(e, s.id, LIST_FOLDER, 'waiting')
+    await e.h.ok(s.id, first.a.id, first.t.key)
+    const second = await cardIn(e, s.id, SEARCH_FILES, 'waiting')
+    await e.store.setAi(e.artId, false)
+    await e.h.chat.confirm(s.id, second.a.id, second.t.key, false)
+    const done = reply(await e.h.idle(s.id))
+    expect(cards(done)[0]).toMatchObject({ status: 'done', file: { sent: true } })
+    expect(done.notices).toContain(FILES_CHANGED)
+    // Nothing after the first request: what was read never left the PC.
+    expect(posts(e.h)).toHaveLength(1)
+    expect(JSON.stringify(posts(e.h))).not.toContain('fox-sketch')
+  })
+
+  it('removed while a Next step card waits: your OK sends nothing, and the reply ends', async () => {
+    const e = await setup('removed-step')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft('What is in my folder?\nfcall@0 list_folder {"folder":"Art","path":null}')
+    )
+    const { a, t } = await cardIn(e, s.id, LIST_FOLDER, 'waiting')
+    // Every later step asks first: a Next step card.
+    e.h.settings.spending.askAboveUsd = 0
+    await e.h.ok(s.id, a.id, t.key)
+    const step = await cardIn(e, s.id, 'next_step', 'waiting')
+    expect(posts(e.h)).toHaveLength(1)
+    await e.store.remove(e.artId)
+    await e.h.chat.confirm(s.id, step.a.id, step.t.key, true, undefined, step.t.confirm!.card)
+    const done = reply(await e.h.idle(s.id))
+    expect(done.notices).toContain(FILES_CHANGED)
+    expect(done.charged).not.toBe('maybe')
+    expect(posts(e.h)).toHaveLength(1)
+    expect(JSON.stringify(posts(e.h))).not.toContain('fox-sketch')
+  })
+
+  it('still on: the next request carries it as before', async () => {
+    const e = await setup('still-on')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft('What is in my folder?\nfcall@0 list_folder {"folder":"Art","path":null}')
+    )
+    const { a, t } = await cardIn(e, s.id, LIST_FOLDER, 'waiting')
+    // Another folder turned off: not one this reply read from.
+    await e.store.setAi(e.notesId, false)
+    await e.h.ok(s.id, a.id, t.key)
+    const done = reply(await e.h.idle(s.id))
+    expect(done.notices ?? []).not.toContain(FILES_CHANGED)
+    expect(posts(e.h)).toHaveLength(2)
   })
 })
 

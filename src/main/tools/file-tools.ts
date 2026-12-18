@@ -263,7 +263,8 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
       group: FILE_TOOLS,
       cancelTell: FILE_CANCEL_TELL,
       cancelled: (p: Prepared, ctx: ToolCallCtx, shown: FileCardInfo) =>
-        logLine(action, p, ctx, false, shown.to)
+        logLine(action, p, ctx, false, shown.to),
+      allowed: (p: Prepared) => stillAllowed(p) === null
     })
   }
 
