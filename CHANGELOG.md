@@ -82,8 +82,12 @@ the names below it, never a path:
   `.git-credentials`, `.pgpass`, `wallet.dat`;
 - a file with more than one name (a hard link) is refused;
 - a read opens the file once and checks on that handle that it's the same
-  file, within its limit before reading; a folder removed meanwhile drops
-  what was read.
+  file, within its limit before reading;
+- each approval has a generation (removing the folder ends it; adding it
+  again is a new one), checked right before every disk access and before
+  anything is returned: removing a folder stops its listings, searches and
+  waiting thumbnails at their next step, and nothing read from it is
+  returned or attached. A search ended by a newer one returns nothing.
 
 ### Known limits
 

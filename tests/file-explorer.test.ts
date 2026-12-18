@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { link, mkdir, rename, rmdir, symlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachResult } from '../src/shared/api'
 import { PREVIEW_TEXT_CHARS, REFUSED, type ApprovedFolder } from '../src/shared/files'
@@ -21,6 +21,8 @@ import { makeTemp, removeTemp } from './helpers'
 const fsHook = vi.hoisted(() => ({
   /** Paths whose file is opened (content read). */
   opened: [] as string[],
+  /** Paths lstat() was called with. */
+  looked: [] as string[],
   /** Paths that look online-only (no room taken on the disk). */
   online: new Set<string>(),
   /** The next readdir of a path ending with this waits (reached() first). */
@@ -43,6 +45,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return (real.open as any)(p, ...rest)
     }) as typeof real.open,
     lstat: (async (p: string, ...rest: unknown[]) => {
+      fsHook.looked.push(String(p))
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const st = await (real.lstat as any)(p, ...rest)
       if (fsHook.online.has(String(p).toLowerCase()))
@@ -87,6 +90,8 @@ let db: InstanceType<typeof Database>
 let rendered: { bytes: number; mime: string; size: number }[] = []
 let shown: string[] = []
 let removeLocation = true
+/** Runs as an attach starts copying the file in (the test's moment in between). */
+let duringAttach: (() => void) | null = null
 const ID = 'a1b2c3d4e5f60718'
 
 const sha = (b: Uint8Array | string): string => createHash('sha256').update(b).digest('hex')
@@ -129,6 +134,8 @@ beforeEach(async () => {
   shown = []
   removeLocation = true
   fsHook.opened = []
+  fsHook.looked = []
+  duringAttach = null
   fsHook.online.clear()
   fsHook.holdDir = null
   fsHook.aroundDir = null
@@ -140,8 +147,10 @@ beforeEach(async () => {
       rendered.push({ bytes: bytes.byteLength, mime, size })
       return new Uint8Array([1, 2, 3, size & 255])
     },
-    attach: (bytes, name, documents) =>
-      attachResult(uploads, removeLocation, name, () => uploads.add(bytes, name, documents)),
+    attach: (bytes, name, documents) => {
+      duringAttach?.()
+      return attachResult(uploads, removeLocation, name, () => uploads.add(bytes, name, documents))
+    },
     showInFolder: (p) => shown.push(p),
     chatTitle: (id) => (id === 's-1' ? 'Fox cards' : undefined)
   })
@@ -279,6 +288,30 @@ describe('search', () => {
     expect(JSON.stringify(r)).not.toContain('fox outside')
   })
 
+  it('stops at the next step when the folder is removed: nothing more is read', async () => {
+    // Removed while Cards (below the folder) is being read.
+    fsHook.aroundDir = { suffix: 'Cards', before: async () => void (folders = []) }
+    expect(await explorer.search(ID, [], 'fox')).toMatchObject({ ok: false, code: 'removed' })
+    // No entry of Cards was looked at after that (its own names came back, unused).
+    expect(fsHook.looked.filter((p) => p.startsWith(join(art, 'Cards') + sep))).toEqual([])
+  })
+
+  it('a search ended by a newer one returns nothing it found before', async () => {
+    let reached!: () => void
+    const at = new Promise<void>((r) => (reached = r))
+    let release!: () => void
+    fsHook.holdDir = { suffix: 'Cards', reached, release: new Promise<void>((r) => (release = r)) }
+    // fox.png (at the top) is found before Cards is read.
+    const first = explorer.search(ID, [], 'fox')
+    await at
+    await explorer.search(ID, [], 'notes')
+    release()
+    expect(await first).toEqual({
+      ok: true,
+      result: { hits: [], stopped: true, cancelled: true }
+    })
+  })
+
   it('stops at 500 results', async () => {
     await mkdir(join(art, 'Many'))
     for (let i = 0; i < 510; i++) await writeFile(join(art, 'Many', `fox-${i}.txt`), '')
@@ -302,6 +335,55 @@ describe('search', () => {
 })
 
 describe('thumbnails', () => {
+  it('one waiting for its turn when the folder is removed is never read, and none is kept', async () => {
+    // A guard that says when a file's check is done, and an explorer that
+    // makes one thumbnail at a time, the first one held while it's made.
+    class Watched extends FileGuard {
+      done = new Map<string, () => void>()
+      override async resolve(...a: Parameters<InstanceType<typeof FileGuard>['resolve']>) {
+        const r = await super.resolve(...a)
+        this.done.get(a[1].join('/'))?.()
+        return r
+      }
+    }
+    const guard = new Watched({ dataDir: data, systemDirs: [], folders: () => folders })
+    let making!: () => void
+    const madeStarted = new Promise<void>((r) => (making = r))
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    const one = new FileExplorer({
+      guard,
+      folders: { list: () => folders } as never,
+      log: accessLog,
+      render: async () => {
+        making()
+        await held
+        return new Uint8Array([1, 2, 3])
+      },
+      attach: () => Promise.reject(new Error('not here')),
+      showInFolder: () => undefined,
+      chatTitle: () => undefined,
+      concurrency: 1
+    })
+    const first = one.thumb(ID, ['fox.png'], 256)
+    await madeStarted
+    let checked!: () => void
+    const queued = new Promise<void>((r) => (checked = r))
+    guard.done.set('Cards/card-fox.png', checked)
+    const waiting = one.thumb(ID, ['Cards', 'card-fox.png'], 256)
+    await queued
+    // One turn of the event loop: its check done, it's waiting for the slot.
+    await new Promise<void>((r) => setImmediate(r))
+    fsHook.opened = []
+    folders = []
+    release()
+    expect(await first).toBeNull()
+    expect(await waiting).toBeNull()
+    expect(fsHook.opened.filter((p) => p.startsWith(art))).toEqual([])
+    // Dropped quietly: you removed the folder.
+    expect(await accessLog.list()).toEqual([])
+  })
+
   it('made by the worker from the file, kept in memory, made again when the file changes', async () => {
     const t = await explorer.thumb(ID, ['fox.png'], 256)
     expect(t).toEqual(new Uint8Array([1, 2, 3, 0]))
@@ -403,6 +485,17 @@ describe('previews', () => {
 })
 
 describe('attach', () => {
+  it('a folder removed while its file is copied in: not attached, not logged as attached', async () => {
+    const p = await explorer.preview(ID, ['fox.png'])
+    const sha256 = p.ok && 'sha256' in p.preview ? p.preview.sha256 : ''
+    duringAttach = () => void (folders = [])
+    expect(await explorer.attach(ID, ['fox.png'], sha256, 's-1')).toMatchObject({
+      ok: false,
+      error: REFUSED.removed
+    })
+    expect((await accessLog.list()).map((e) => e.action)).toEqual(['refused', 'preview'])
+  })
+
   const attach = (names: string[], s: string, sid = 's-1'): Promise<AttachResult> =>
     explorer.attach(ID, names, s, sid)
 

@@ -526,6 +526,19 @@ describe('every access', () => {
     expect(await reading).toBe('removed')
   })
 
+  it('never opens a file once its folder was removed, nor when it was added again (a new approval)', async () => {
+    const r = await resolve(['a.txt'], 'file')
+    const entry = folders[0]
+    folders = []
+    expect(await codeOf(guard.read(r, 1024))).toBe('removed')
+    // Added again: a new entry, a new generation; the old check doesn't carry over.
+    folders = [{ ...entry }]
+    expect(await codeOf(guard.read(r, 1024))).toBe('removed')
+    expect(fsHook.opened).toEqual([])
+    // A new check under the new approval reads it.
+    expect(await readNames(['a.txt'])).toBe('in the approved folder')
+  })
+
   it('pauses a folder replaced by another folder at the same path (its identity changed)', async () => {
     // Renamed away, and another folder renamed into its place: same real path.
     await rename(approved, `${approved}-old`)

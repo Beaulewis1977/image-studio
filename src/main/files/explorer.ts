@@ -6,7 +6,10 @@
 //
 // Every call goes through the guard (guard.ts) at the moment it happens, and
 // every refusal is a line in the access log (thumbnails: once per file and
-// reason). What's read:
+// reason). The approval's generation is checked right before every disk
+// access and before anything is returned: removing a folder stops its
+// listings, searches and queued thumbnails at their next step, and nothing
+// read from it is returned. What's read:
 // - listing and search: names, and lstat for each entry's kind, size and
 //   date (never readdir's own kinds: Windows reports every reparse point,
 //   OneDrive's files included, as a link there); links, junctions and
@@ -247,14 +250,18 @@ export class FileExplorer {
       // The folder resolve() found (its identity), at its own real path, just
       // before it's read and again after its names and their lstat: a swap in
       // between (for a link, or another folder) drops the listing.
+      const live = (): void => this.d.guard.live(r)
       const was = identityOf(r.st)
+      live()
       await sameFolder(r.path, was)
+      live()
       const all = await readdir(r.path)
       const entries: FileEntry[] = []
       let hidden = 0
       let truncated = false
       for (let i = 0; i < all.length && !truncated; i += BATCH) {
         const part = all.slice(i, i + BATCH)
+        live()
         const sts = await Promise.all(
           part.map((n) =>
             listable(n) ? lstat(join(r.path, n), { bigint: true }).catch(() => null) : null
@@ -273,9 +280,11 @@ export class FileExplorer {
           entries.push(e)
         }
       }
+      live()
       await sameFolder(r.path, was)
-      // Still where its names say, still approved.
+      // Still where its names say, still approved (the same approval).
       await this.d.guard.resolve(id, names, 'folder')
+      live()
       return { ok: true, listing: { folderId: id, names, entries, hidden, truncated } }
     } catch (err) {
       return this.fail(err, 'list', id, names)
@@ -297,6 +306,9 @@ export class FileExplorer {
     if (!q) return { ok: true, result: { hits: [], stopped: false } }
     try {
       const r = await this.d.guard.resolve(id, names, 'folder')
+      const live = (): void => this.d.guard.live(r)
+      // A newer search started: this one ends, and returns nothing.
+      const cancelled = { ok: true as const, result: { hits: [], stopped: true, cancelled: true } }
       const started = this.now()
       const hits: SearchHit[] = []
       let looked = 0
@@ -310,11 +322,13 @@ export class FileExplorer {
       ]
       while (queue.length && !stopped) {
         const dir = queue.shift()!
+        if (seq !== this.searchSeq) return cancelled
+        live()
         await sameFolder(dir.path, dir.was)
+        live()
         const list = await readdir(dir.path).catch(() => [] as string[])
         for (let i = 0; i < list.length; i += BATCH) {
-          if (seq !== this.searchSeq)
-            return { ok: true, result: { hits, stopped: true, cancelled: true } }
+          if (seq !== this.searchSeq) return cancelled
           if (
             looked >= SEARCH_LIMITS.entries ||
             hits.length >= SEARCH_LIMITS.results ||
@@ -325,6 +339,7 @@ export class FileExplorer {
           }
           const part = list.slice(i, i + BATCH)
           looked += part.length
+          live()
           const sts = await Promise.all(
             part.map((n) =>
               listable(n) ? lstat(join(dir.path, n), { bigint: true }).catch(() => null) : null
@@ -359,9 +374,11 @@ export class FileExplorer {
               })
           }
         }
+        live()
         await sameFolder(dir.path, dir.was)
       }
-      if (!this.d.guard.stillApproved(r)) throw new FileAccessError('removed')
+      if (seq !== this.searchSeq) return cancelled
+      live()
       return { ok: true, result: { hits, stopped } }
     } catch (err) {
       return this.fail(err, 'search', id, names)
@@ -395,15 +412,20 @@ export class FileExplorer {
         return hit
       }
       const webp = await this.slots.run(async () => {
+        // Waited for a slot: still approved? (read() checks again before it opens.)
+        this.d.guard.live(r)
         const bytes = await this.d.guard.read(r, MAX_IMAGE_READ_BYTES)
         const mime = sniffType(bytes)
         if (!IMAGE_MIMES.includes(mime)) return null
         return this.d.render(bytes, mime, size)
       })
-      if (!webp?.byteLength || !this.d.guard.stillApproved(r)) return null
+      if (!webp?.byteLength) return null
+      this.d.guard.live(r)
       this.keep(key, webp)
       return webp
     } catch (err) {
+      // A thumbnail of a folder you just removed: dropped quietly (you removed it).
+      if (err instanceof FileAccessError && err.code === 'removed') return null
       if (err instanceof FileAccessError) {
         const once = [id, ...names, err.code].join('\u0000')
         if (!this.refusedThumbs.has(once)) {
@@ -449,6 +471,7 @@ export class FileExplorer {
       if (size > max) return { ok: true, preview: { kind: 'none', size, why: tooLargeWords(type) } }
       const bytes = await this.d.guard.read(r, max)
       const preview = this.previewOf(type, bytes)
+      this.d.guard.live(r)
       if (preview.kind !== 'none')
         void this.d.log.add({ action: 'preview', folderId: id, folder: r.folder.name, names })
       return { ok: true, preview }
@@ -526,7 +549,10 @@ export class FileExplorer {
         }
       const bytes = await this.d.guard.read(r, readLimit(type))
       if (sha(bytes) !== sha256) throw new FileAccessError('mismatch')
+      this.d.guard.live(r)
       const res = await this.d.attach(bytes, name, type !== 'image')
+      // Removed while it was copied in: not attached (the app's copy stays unused).
+      this.d.guard.live(r)
       if (res.ok)
         void this.d.log.add({
           action: 'attach',
@@ -547,6 +573,7 @@ export class FileExplorer {
   async show(id: string, names: string[]): Promise<FileResult<object>> {
     try {
       const r: Resolved = await this.d.guard.resolve(id, names, 'any')
+      this.d.guard.live(r)
       this.d.showInFolder(r.path)
       void this.d.log.add({ action: 'show', folderId: id, folder: r.folder.name, names })
       return { ok: true }

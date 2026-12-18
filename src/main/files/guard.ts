@@ -26,8 +26,14 @@
 // read() then opens the file once and checks, on that handle, that it's the
 // same file the walk found (a swap for a link or another file in between is
 // refused), a regular file, and within its size limit before a byte is read;
-// it reads only from that handle, and drops what it read if the folder was
-// removed from the list meanwhile. Shortcuts (.lnk, .url) are never read.
+// it reads only from that handle. Shortcuts (.lnk, .url) are never read.
+//
+// Each approval has a generation (one per entry in the list: removing the
+// folder ends it, adding it again starts a new one). A Resolved carries the
+// generation it was checked under; live() refuses it once that has ended.
+// The guard checks it before a read opens the file and after it; the
+// explorer checks it right before every other disk access and before it
+// returns anything.
 //
 // Approving a folder (checkPicked) looks up the picked folder's real path
 // and identity, and refuses a drive's root, a network or UNC path, the app's data folder
@@ -77,6 +83,8 @@ export interface GuardDeps {
 /** A target that passed the guard. */
 export interface Resolved {
   folder: ApprovedFolder
+  /** The approval's generation this was checked under (live() refuses it once it has ended). */
+  gen: number
   names: string[]
   /** The folder's real path plus the names: equal to the target's own real path. */
   path: string
@@ -138,6 +146,9 @@ const touches = (a: string, b: string): boolean => isInside(a, b) || isInside(b,
 
 export class FileGuard {
   private roots: Promise<{ data: string[]; system: string[] }> | undefined
+  /** Each approval's generation, by its entry in the list (a new entry: a new generation). */
+  private readonly gens = new WeakMap<ApprovedFolder, number>()
+  private lastGen = 0
 
   constructor(private readonly d: GuardDeps) {}
 
@@ -217,9 +228,22 @@ export class FileGuard {
     return f ?? refuse('not-approved')
   }
 
-  /** Still in the list, the same entry (removed and added again: a new check). */
-  stillApproved(r: Pick<Resolved, 'folder'>): boolean {
-    return this.d.folders().some((x) => x.id === r.folder.id && x.real === r.folder.real)
+  /** An approval's generation: its entry's own number, given the first time it's asked for. */
+  private genOf(f: ApprovedFolder): number {
+    let g = this.gens.get(f)
+    if (g === undefined) this.gens.set(f, (g = ++this.lastGen))
+    return g
+  }
+
+  /** Still approved: the same entry, in the same generation (removed, or added again: no). */
+  stillApproved(r: Pick<Resolved, 'folder' | 'gen'>): boolean {
+    const now = this.d.folders().find((x) => x.id === r.folder.id)
+    return !!now && now.real === r.folder.real && this.genOf(now) === r.gen
+  }
+
+  /** Refuse once the approval `r` was checked under has ended (the folder was removed). */
+  live(r: Pick<Resolved, 'folder' | 'gen'>): void {
+    if (!this.stillApproved(r)) refuse('removed')
   }
 
   /**
@@ -232,6 +256,7 @@ export class FileGuard {
     want: 'file' | 'folder' | 'any' = 'any'
   ): Promise<Resolved> {
     const folder = this.folder(id)
+    const gen = this.genOf(folder)
     const status = await this.status(folder)
     if (status.state !== 'ok') refuse(status.code ?? 'paused')
     for (const n of names) {
@@ -262,20 +287,23 @@ export class FileGuard {
     if (want === 'file' && !target.isFile()) refuse('not-a-file')
     if (want === 'folder' && !target.isDirectory()) refuse('not-a-folder')
     if (target.isFile() && target.nlink > 1n) refuse('hard-link')
-    return { folder, names: [...names], path, st: target }
+    const out: Resolved = { folder, gen, names: [...names], path, st: target }
+    this.live(out)
+    return out
   }
 
   /**
    * Read a file that resolve() passed: opened once; on that handle the same
    * file (volume and file id) as resolve()'s lstat, a regular file with one
    * name, at most `maxBytes` (checked before reading, and again as it's read);
-   * every byte from that handle. Dropped if the folder was removed from the
-   * list while it was read.
+   * every byte from that handle. Never opened once the folder was removed,
+   * and dropped if it was removed while it was read.
    */
   async read(r: Resolved, maxBytes: number): Promise<Uint8Array> {
     const name = r.names.at(-1) ?? ''
     if (!name) refuse('not-a-file')
     if (isShortcutName(name)) refuse('shortcut')
+    this.live(r)
     const fh = await open(r.path, 'r').catch(() => null)
     if (!fh) return refuse('unreadable')
     let bytes: Uint8Array
@@ -290,7 +318,7 @@ export class FileGuard {
     } finally {
       await fh.close().catch(() => undefined)
     }
-    if (!this.stillApproved(r)) refuse('removed')
+    this.live(r)
     return bytes
   }
 }
