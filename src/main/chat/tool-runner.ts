@@ -191,9 +191,9 @@ export class ToolRunner {
     offered: ReadonlySet<string>,
     user?: Message,
     /**
-     * load_skill was called in the same step (Phase 14a, true): an image call
-     * waits for the next step. 'file': a file tool was (Phase 12b): an image
-     * or video call waits for the next step, once what was read is seen.
+     * A read in the same step: load_skill (Phase 14a, true) or a file tool
+     * (Phase 12b, 'file'; it says so when both were). Every image and video
+     * call waits for the next step, once what was read is seen.
      */
     skillStep: boolean | 'file' = false
   ): Promise<{ item: ContextItem; cost: Cost }> {
@@ -248,31 +248,23 @@ export class ToolRunner {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: STOP_NOTE[ends] })
       return { item: answer(STOP_TELL[ends]), cost: ZERO_COST }
     }
-    // Read the skill first (Phase 14a): an image call in the same step as
-    // load_skill is refused (free; nothing is sent), and made in the next step.
-    if (skillStep === true && plugin && (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE)) {
-      const note = 'Waits for the skill: made in the next step.'
-      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
-      return {
-        item: answer(
-          `Not done (nothing was sent): read the skill first. Call ${call.name} again in your next step, using the skill.`
-        ),
-        cost: ZERO_COST
-      }
-    }
-    // Read the file first (Phase 12b): an image or video call in the same step
-    // as a file tool is refused (free; nothing is sent), and made in the next
-    // step, once the chat model has seen what was read.
+    // Read first (Phase 14a's skill, Phase 12b's file; round 1 of the 12b
+    // review: one rule for both): any image or video call in the same step as
+    // a read is refused (free; nothing is sent), and made in the next step,
+    // once the chat model has seen what was read.
     if (
-      skillStep === 'file' &&
+      skillStep &&
       plugin &&
       (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE || call.name === CREATE_VIDEO)
     ) {
-      const note = 'Waits for the file: made in the next step.'
+      const file = skillStep === 'file'
+      const note = `Waits for the ${file ? 'file' : 'skill'}: made in the next step.`
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
       return {
         item: answer(
-          `Not done (nothing was sent): read the file first. Call ${call.name} again in your next step, using what you read.`
+          file
+            ? `Not done (nothing was sent): read the file first. Call ${call.name} again in your next step, using what you read.`
+            : `Not done (nothing was sent): read the skill first. Call ${call.name} again in your next step, using the skill.`
         ),
         cost: ZERO_COST
       }

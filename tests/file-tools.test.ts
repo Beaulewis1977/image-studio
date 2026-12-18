@@ -28,7 +28,14 @@ import { CARD_CHANGED } from '../src/main/chat/card'
 import { fileTools } from '../src/main/tools/file-tools'
 import { strictProblem } from '../src/main/tools/registry'
 import type { PhonePolicy } from '../src/shared/gate'
-import { chatHarness, FAKECO_IMAGE, GEMINI_CHAT, type ChatHarness } from './chat-harness'
+import {
+  chatHarness,
+  FAKECO_IMAGE,
+  GEMINI_CHAT,
+  GEMINI_VIDEO,
+  type ChatHarness
+} from './chat-harness'
+import { SkillStore } from '../src/main/skills/store'
 import { DEFAULT_PROVIDER_SPENDING } from '../src/shared/types'
 import { guardFetch } from '../src/main/core/net-guard'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
@@ -80,7 +87,7 @@ interface Env {
 /** A chat with file tools over two approved folders (Art with "The AI may read" on, Notes off). */
 async function setup(
   name: string,
-  o: { phone?: PhonePolicy; endpoint?: boolean } = {}
+  o: { phone?: PhonePolicy; endpoint?: boolean; skills?: boolean } = {}
 ): Promise<Env> {
   root = await realpath(await makeTemp(`ft-${name}`))
   const art = join(root, 'Art')
@@ -102,6 +109,11 @@ async function setup(
   await writeFile(join(root, 'Notes', 'todo.txt'), 'Buy paper')
   await symlink(join(root, 'Outside'), join(art, 'Shared'), 'junction')
   const env: Partial<Env> = { previews: new FilePreviews() }
+  // The built-in skills (load_skill offered), when asked for.
+  const skills = o.skills
+    ? new SkillStore({ dataDir: join(root, 'skills-data'), off: () => [], setOff: () => undefined })
+    : undefined
+  await skills?.load()
   h = await chatHarness(
     `ft-${name}`,
     // A custom endpoint: a credit on it, so its requests aren't "billed to card" (which asks first).
@@ -129,6 +141,7 @@ async function setup(
         kindOf: (id) => h?.registry.get(id)?.info.kind
       }),
       filePreviews: env.previews,
+      ...(skills ? { skills } : {}),
       ...(o.phone ? { phonePolicy: () => o.phone! } : {})
     }
   )
@@ -838,6 +851,49 @@ describe('read_file', () => {
     await e.h.idle(s.id)
     expect(toolNames(posts(e.h).at(-1)!)).toContain('image_generation')
     expect(toolNames(posts(e.h).at(-1)!)).not.toContain(READ_FILE)
+  })
+
+  it('any read in a step (a skill or a file) holds a video call for the next step too (nothing sent)', async () => {
+    const e = await setup('read-video', { skills: true })
+    const clipPosts = (): unknown[] =>
+      e.h.gemini.bodies.filter((b) => String(b.model).startsWith('gemini-omni'))
+    const video = 'fcall@0 create_video {"prompt":"A fox at dawn","image_ids":null}'
+    // A skill, a file and a video in one step.
+    let s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(
+        [
+          'Make a clip from my brief',
+          'fcall@0 load_skill {"name":"exact-text"}',
+          'fcall@0 read_file {"folder":"Art","path":"brief.md","from":null}',
+          video
+        ].join('\n'),
+        { videoModel: GEMINI_VIDEO }
+      )
+    )
+    const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+    expect(toolNames(posts(e.h)[0])).toEqual(
+      expect.arrayContaining(['load_skill', READ_FILE, 'create_video'])
+    )
+    await e.h.ok(s.id, a.id, t.key)
+    expect((await cardIn(e, s.id, 'create_video', 'refused')).t.note).toBe(
+      'Waits for the file: made in the next step.'
+    )
+    await e.h.idle(s.id)
+    // A skill read alone holds it too.
+    s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(['Make a clip', 'fcall@0 load_skill {"name":"exact-text"}', video].join('\n'), {
+        videoModel: GEMINI_VIDEO
+      })
+    )
+    expect((await cardIn(e, s.id, 'create_video', 'refused')).t.note).toBe(
+      'Waits for the skill: made in the next step.'
+    )
+    await e.h.idle(s.id)
+    expect(clipPosts()).toEqual([])
   })
 
   it('an image call in the same step as a read waits for the next step (free, nothing sent)', async () => {
