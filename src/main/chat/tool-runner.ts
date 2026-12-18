@@ -49,7 +49,7 @@ import {
   type GateInput,
   type RequestOrigin
 } from '@shared/gate'
-import { keepsWords } from '@shared/file-tools'
+import { FILE_REFUSED_TELL, keepsWords } from '@shared/file-tools'
 import { costOf } from '@shared/pricing'
 import { ZERO_COST, type Cost, type UsageLine } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
@@ -327,7 +327,9 @@ export class ToolRunner {
         status: checked.status,
         note: checked.note
       })
-      return { item: answer(checked.tell), cost: ZERO_COST }
+      // A file tool's refusal tells the chat model nothing about your files
+      // (Phase 12b): the same words whatever the reason; the card says why.
+      return { item: answer(plugin.fileCard ? FILE_REFUSED_TELL : checked.tell), cost: ZERO_COST }
     }
     Object.assign(tool, checked.card ?? {})
     const args = checked.args
@@ -763,7 +765,9 @@ export class ToolRunner {
         await h.paid.settle(sid, rt, asstId, job.id, cost, {
           keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
         })
-        return { item: answer(result.output, result.images ?? []), cost }
+        // Refused at Send (a file tool): the same words as any refusal of one.
+        const output = fileCard && result.fileSent === false ? FILE_REFUSED_TELL : result.output
+        return { item: answer(output, result.images ?? []), cost }
       } finally {
         saved()
       }

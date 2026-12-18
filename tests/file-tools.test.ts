@@ -12,7 +12,13 @@ import { link, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/pro
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
-import { FILE_CANCEL_TELL, LIST_FOLDER, READ_FILE, SEARCH_FILES } from '../src/shared/file-tools'
+import {
+  FILE_CANCEL_TELL,
+  FILE_REFUSED_TELL,
+  LIST_FOLDER,
+  READ_FILE,
+  SEARCH_FILES
+} from '../src/shared/file-tools'
 import { AccessLog, FILE_ACCESS_LOG } from '../src/main/files/access-log'
 import { FilePreviews } from '../src/main/files/ai-previews'
 import { FileExplorer } from '../src/main/files/explorer'
@@ -425,7 +431,7 @@ describe('list_folder', () => {
     const done = reply(await e.h.idle(s.id))
     expect(cards(done)[0]).toMatchObject({ status: 'done', file: { sent: false } })
     expect(cards(done)[0].note).toMatch(/^Not sent: The AI may not read that folder/)
-    expect(outputs(posts(e.h)[1])[0]).toMatch(/^Not sent: /)
+    expect(outputs(posts(e.h)[1])).toEqual([FILE_REFUSED_TELL])
     expect(JSON.stringify(posts(e.h)[1])).not.toContain('fox-sketch')
     const l = await lines(e)
     expect(l.slice(0, 2)).toEqual([
@@ -469,8 +475,8 @@ describe('list_folder', () => {
       expect(c.file).toBeUndefined()
       expect(c.note).toBeTruthy()
     }
-    expect(outputs(posts(e.h)[1])).toHaveLength(asks.length)
-    for (const o of outputs(posts(e.h)[1])) expect(o).toMatch(/^Not done: /)
+    // The chat model is told the same words for each, whatever the reason.
+    expect(outputs(posts(e.h)[1])).toEqual(asks.map(() => FILE_REFUSED_TELL))
     expect(JSON.stringify(posts(e.h)[1])).not.toMatch(/outside fox|todo\.txt|fox-sketch/)
     const refused = (await lines(e)).filter((x) => x.action === 'refused')
     expect(refused).toHaveLength(asks.length)
@@ -727,6 +733,10 @@ describe('read_file', () => {
     const done = reply(await e.h.idle(s.id))
     expect(cards(done).map((c) => c.status)).toEqual(asks.map(() => 'refused'))
     expect(cards(done).every((c) => !c.file)).toBe(true)
+    // Each card says why; the chat model gets the same words for every one
+    // (a name in another case, a link, a hard link, a key, too large, gone…).
+    expect(cards(done).every((c) => !!c.note && c.note !== FILE_REFUSED_TELL)).toBe(true)
+    expect(outputs(posts(e.h)[1])).toEqual(asks.map(() => FILE_REFUSED_TELL))
     const refused = (await lines(e)).filter((x) => x.action === 'refused').reverse()
     expect(refused.map((r) => r.code)).toEqual(asks.map(([, code]) => code))
     for (const r of refused) expect(r).toMatchObject({ by: 'ai', tried: 'read' })

@@ -213,6 +213,14 @@ export function fileGuidance(labels: readonly string[]): string {
   ].join(' ')
 }
 
+/**
+ * What the chat model is told for every refusal of a file tool (round 1 of
+ * the review): the same words whatever the reason, so a refusal tells it
+ * nothing about your files (that a name exists in another letter case, is a
+ * link, a key, too large, gone…). The reason is on the card and in the log.
+ */
+export const FILE_REFUSED_TELL = 'Not available.'
+
 /** Said on Cancel (all the file tools go for the rest of the reply). */
 export const FILE_CANCEL_TELL =
   'Not sent: the user chose Cancel, so nothing from it was sent. The file tools are off for the rest of this reply: don’t ask for files again; answer without them.'

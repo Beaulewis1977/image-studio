@@ -32,6 +32,7 @@ import {
   dataBlock,
   entryLine,
   FILE_CANCEL_TELL,
+  FILE_REFUSED_TELL,
   FILE_TOOLS,
   fileGuidance,
   LIST_FOLDER,
@@ -127,7 +128,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
     return e
   }
 
-  /** A refusal before anything is read: its card says why, the log has a line, the model is told. */
+  /** A refusal before anything is read: its card says why, the log has a line, the model is told only FILE_REFUSED_TELL. */
   const refuse = (
     tried: LogTried,
     code: keyof typeof REFUSED,
@@ -137,7 +138,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
     names?: string[]
   ): Rejected => {
     explorer().fail(new FileAccessError(code, note), tried, folderId, names, 'ai')
-    return { ok: false, status: 'refused', note, tell: `Not done: ${note}`, card }
+    return { ok: false, status: 'refused', note, tell: FILE_REFUSED_TELL, card }
   }
 
   /** The folder and names the chat model asked for (its own check: custom endpoints send no `strict`). */
@@ -279,7 +280,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
         return {
           usage: [],
           finish: async () => ({
-            output: `Not sent: ${problem.message} Nothing from it was sent.`,
+            output: FILE_REFUSED_TELL,
             fileSent: false,
             note: `Not sent: ${problem.message}`
           })
@@ -414,7 +415,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
           ok: false,
           status: 'refused',
           note: r.error,
-          tell: `Not done: ${r.error}`,
+          tell: FILE_REFUSED_TELL,
           card: { summary: where }
         }
       const sorted = [...r.listing.entries].sort(
@@ -511,7 +512,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
           ok: false,
           status: 'refused',
           note: r.error,
-          tell: `Not done: ${r.error}`,
+          tell: FILE_REFUSED_TELL,
           card: { summary: where }
         }
       const hits = r.result.hits.slice(0, AI_LIMITS.searchHits)
@@ -620,7 +621,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
           ok: false,
           status: 'refused',
           note: r.error,
-          tell: `Not done: ${r.error}`,
+          tell: FILE_REFUSED_TELL,
           card: { summary: where }
         }
       if (r.type === 'image') return readImage(ctx, t.folder, t.names, where, r.bytes)
