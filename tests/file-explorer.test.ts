@@ -303,6 +303,23 @@ describe('the AI’s read (Phase 12b)', () => {
     expect(fsHook.opened.filter((o) => o.startsWith(art))).toEqual([])
   })
 
+  it('turned off while the file is looked up: it’s never opened', async () => {
+    aiIds.add(ID)
+    // The guard has found the file; "The AI may read" goes off before it's read.
+    const guard = (explorer as unknown as { d: { guard: InstanceType<typeof FileGuard> } }).d.guard
+    const resolve = guard.resolve.bind(guard)
+    guard.resolve = (async (...args: Parameters<typeof resolve>) => {
+      const r = await resolve(...args)
+      aiIds.delete(ID)
+      return r
+    }) as typeof guard.resolve
+    expect(await explorer.readForAi(ID, ['notes.md'], ['text'])).toMatchObject({
+      ok: false,
+      code: 'not-for-ai'
+    })
+    expect(fsHook.opened.filter((o) => o.startsWith(art))).toEqual([])
+  })
+
   it('turned off while it reads: what it read is dropped', async () => {
     aiIds.add(ID)
     fsHook.afterOpen = () => {

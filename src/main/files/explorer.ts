@@ -562,6 +562,9 @@ export class FileExplorer {
       if (isOnlineOnly(r.st)) throw new FileAccessError('online-only')
       const max = readLimit(type)
       if (r.st.size > BigInt(max)) throw new FileAccessError('too-large', tooLargeWords(type))
+      // Again right before the file is opened (round 1 of the review): turned
+      // off while it was looked up, and nothing is opened.
+      this.aiAllowed(id)
       const bytes = await this.d.guard.read(r, max)
       this.d.guard.live(r)
       this.aiAllowed(id)
