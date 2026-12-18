@@ -320,9 +320,6 @@ export async function toInput(
     } else {
       const parts: Json[] = [textPart(it.output || 'Done.')]
       for (const img of it.images) parts.push(...shown(img, 'you'))
-      // A PDF the AI's read_file read (Phase 12b): a document block in its
-      // result (Gemini 3 and later, "Multimodal function responses").
-      for (const f of it.files ?? []) parts.push(pdfPart(await loadFile(f)))
       if (native.has(it.callId))
         out.push({ type: 'function_result', name: it.name, call_id: it.callId, result: parts })
       else

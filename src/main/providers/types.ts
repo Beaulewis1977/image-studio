@@ -110,8 +110,6 @@ export type ContextItem =
       name: string
       output: string
       images: ContextImage[]
-      /** A PDF the AI's read_file read (Phase 12b): sent in its result (OpenAI, Gemini). */
-      files?: ContextFile[]
     }
 
 /** A tool the app offers the chat model (JSON Schema parameters). */

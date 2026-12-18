@@ -27,9 +27,8 @@ export const AI_LIMITS = {
   searchHits: 200,
   /** Characters sent from files in one reply (listings and searches count). */
   replyChars: 200_000,
-  /** Images and PDFs sent in one reply. */
+  /** Images sent in one reply. */
   replyImages: 4,
-  replyPdfs: 2,
   /** An image read for the chat model, at most (OpenAI's inline limit is about 15.7 MB). */
   imageBytes: 15_000_000,
   /** File tool calls in one reply (each is a card). */
@@ -40,8 +39,12 @@ export const AI_LIMITS = {
   pathChars: 4000
 } as const
 
-/** What a file card is about: a listing's or search's names, a text, an image or a PDF. */
-export type FileWhat = 'names' | 'text' | 'image' | 'pdf'
+/**
+ * What a file card is about: a listing's or search's names, a text or an
+ * image. Never a PDF: its card can't show its pages, so you couldn't see
+ * exactly what would go (round 1 of the review, hard rule 9).
+ */
+export type FileWhat = 'names' | 'text' | 'image'
 
 /**
  * What a file card shows about a call (saved with the chat and shown on the
@@ -59,7 +62,7 @@ export interface FileCardInfo {
   what: FileWhat
   /** Characters that go (names and text). */
   chars?: number
-  /** Bytes that go (an image or a PDF). */
+  /** Bytes that go (an image). */
   bytes?: number
   /** A listing's or search's names. */
   count?: number
@@ -82,7 +85,6 @@ export type FileCardContent =
   | { what: 'names' | 'text'; text: string }
   /** `text`: the line that goes with it (between its markers). */
   | { what: 'image'; text: string; bytes: Uint8Array; mime: string; width: number; height: number }
-  | { what: 'pdf'; text: string; size: number }
 
 /** An approved folder the AI may read, by the name the chat model uses. */
 export interface AiFolderLabel {
@@ -127,14 +129,9 @@ export function pathNames(path: unknown): { names: string[] } | { problem: strin
   return { names }
 }
 
-/** What the AI can read with this chat model, in words ("text files, PNG, JPEG and WebP images and PDFs"). */
+/** What the AI can read with this chat model, in words ("text files and PNG, JPEG and WebP images"). */
 export function kindsWords(kinds: readonly string[]): string {
-  const parts = [
-    'text files',
-    ...(kinds.includes('image') ? ['PNG, JPEG and WebP images'] : []),
-    ...(kinds.includes('pdf') ? ['PDFs'] : [])
-  ]
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]
+  const list = kinds.includes('image') ? 'text files and PNG, JPEG and WebP images' : 'text files'
   return `With this chat model the AI can read ${list} only.`
 }
 

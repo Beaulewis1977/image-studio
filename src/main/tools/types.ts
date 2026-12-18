@@ -16,7 +16,6 @@ import type { AssetTool } from '@shared/entities'
 import type { Lineage } from '@shared/edits'
 import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/types'
 import type {
-  ContextFile,
   ContextImage,
   ImageData,
   ImageOptions,
@@ -221,8 +220,6 @@ export interface ToolResult {
    * meanwhile; nothing from it went).
    */
   fileSent?: boolean
-  /** A PDF a file tool read (Phase 12b): sent in the result, as its card showed. */
-  documents?: ContextFile[]
   images?: ContextImage[]
   files?: ToolFile[]
   /** Results that were paid for but couldn't be saved (its journal entry stays open, to fetch them again). */
@@ -263,8 +260,7 @@ export interface FileCardSpec<A> {
   ): {
     info: FileCardInfo
     content: FileCardContent
-    /** null: a PDF (counted at up to the model's whole input in the next step's estimate). */
-    adds: { chars: number; images: number } | null
+    adds: { chars: number; images: number }
   }
   /** You chose Cancel (or the reply was stopped): logged; nothing was sent. `info`: the card as it was shown. */
   cancelled(args: A, ctx: ToolCallCtx, info: FileCardInfo): void

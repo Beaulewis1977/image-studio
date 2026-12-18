@@ -30,8 +30,7 @@ function fileSizeWords(f: NonNullable<ReplyTool['file']>): string {
         : ''
     return `${(f.chars ?? 0).toLocaleString('en-US')} characters${part}`
   }
-  if (f.what === 'image') return `an image, ${formatBytes(f.bytes ?? 0)}`
-  return `the whole PDF, ${formatBytes(f.bytes ?? 0)}`
+  return `an image, ${formatBytes(f.bytes ?? 0)}`
 }
 
 /** The content of a waiting card, read from the main process (PC only). */
@@ -68,7 +67,7 @@ function Preview({ content }: { content: FileCardContent }) {
   const text = (
     <pre
       className="selectable max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[11px] leading-relaxed"
-      data-file-preview={content.what === 'image' || content.what === 'pdf' ? 'line' : content.what}
+      data-file-preview={content.what === 'image' ? 'line' : content.what}
       aria-label="Exactly what would be sent"
       tabIndex={0}
     >
@@ -87,16 +86,6 @@ function Preview({ content }: { content: FileCardContent }) {
             data-file-preview="image"
           />
         )}
-      </div>
-    )
-  if (content.what === 'pdf')
-    return (
-      <div className="space-y-1.5">
-        {text}
-        <div className="text-muted-foreground" data-file-preview="pdf">
-          And the whole PDF ({formatBytes(content.size)}): the app doesn’t show its pages here. The
-          next step’s estimate counts it at up to the chat model’s whole input.
-        </div>
       </div>
     )
   return text

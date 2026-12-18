@@ -37,6 +37,8 @@ import { pdf } from './doc-fixtures'
 import { inspectImage } from '../src/main/edits/inspect'
 import { sampleGif } from '../src/main/fixtures/gif'
 import { chatChanged, until } from './until'
+import { requestBound, requestSize } from '../src/main/chat/service'
+import type { ChatRequest, ContextImage } from '../src/main/providers/types'
 
 type Json = Record<string, unknown>
 
@@ -858,7 +860,7 @@ describe('what was read goes in its reply only', () => {
   })
 })
 
-describe('read_file: images and PDFs, where the chat model and its provider take them', () => {
+describe('read_file: images, where the chat model and its provider take them; never PDFs', () => {
   const read = (path: string): string =>
     `Look at it\nfcall@0 read_file ${JSON.stringify({ folder: 'Art', path, from: null })}`
   const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64')
@@ -912,40 +914,26 @@ describe('read_file: images and PDFs, where the chat model and its provider take
     expect((await lines(e))[0]).toMatchObject({ by: 'ai', action: 'read', sent: true })
   })
 
-  it('a PDF: the whole file, as its card said (OpenAI input_file, Gemini document)', async () => {
+  it('never a PDF, even with a chat model that takes PDFs: its card couldn’t show its pages (refused before it’s read; nothing goes)', async () => {
     const e = await setup('pdf')
     const bytes = pdf(2)
     await writeFile(join(e.art, 'brief.pdf'), bytes)
     for (const chat of [undefined, GEMINI_CHAT]) {
       const s = e.h.chat.createSession()
       await e.h.chat.send(s.id, e.h.draft(read('brief.pdf'), chat ? { chatModel: chat } : {}))
-      const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
-      const c = e.previews.get(t.confirm!.card!) as { what: string; text: string; size: number }
-      expect(c).toMatchObject({ what: 'pdf', size: bytes.byteLength })
-      expect(t.file).toMatchObject({ what: 'pdf', sha256: shaB(bytes) })
-      expect(t.file!.adds).toBeUndefined()
-      await e.h.ok(s.id, a.id, t.key)
-      await e.h.idle(s.id)
-      if (!chat) {
-        const out = (posts(e.h).at(-1)!.input as Json[]).find(
-          (i) => i.type === 'function_call_output'
-        )!
-        expect((out.output as Json[])[1]).toEqual({
-          type: 'input_file',
-          filename: 'brief.pdf',
-          file_data: `data:application/pdf;base64,${b64(bytes)}`
-        })
-      } else {
-        const r = (e.h.gemini.bodies.at(-1)!.input as Json[]).find(
-          (x) => x.type === 'function_result'
-        )!
-        expect((r.result as Json[]).find((x) => x.type === 'document')).toEqual({
-          type: 'document',
-          data: b64(bytes),
-          mime_type: 'application/pdf'
-        })
-      }
+      const done = reply(await e.h.idle(s.id))
+      expect(cards(done)).toHaveLength(1)
+      expect(cards(done)[0]).toMatchObject({
+        status: 'refused',
+        note: 'With this chat model the AI can read text files and PNG, JPEG and WebP images only.'
+      })
+      expect(cards(done)[0].file).toBeUndefined()
     }
+    expect(e.previews.size()).toBe(0)
+    const sent = JSON.stringify([...posts(e.h), ...e.h.gemini.bodies.map((b) => b.body)])
+    expect(sent).not.toContain(b64(bytes))
+    expect(sent).not.toMatch(/input_file|"document"/)
+    expect((await lines(e)).filter((l) => l.action === 'read')).toEqual([])
   })
 
   it('refused: a GIF, over 15 MB, over 40 MP, and an image or a PDF with a custom endpoint (text only)', async () => {
@@ -998,37 +986,63 @@ describe('read_file: images and PDFs, where the chat model and its provider take
     ])
   })
 
-  it('at most 4 images and 2 PDFs sent in one reply', async () => {
+  it('at most 4 images sent in one reply', async () => {
     const e = await setup('media-limits')
     for (let i = 0; i < 5; i++)
       await writeFile(join(e.art, `p${i}.png`), photo(8, 8, { seed: i + 2 }))
-    for (let i = 0; i < 3; i++) await writeFile(join(e.art, `d${i}.pdf`), pdf(1))
-    const lines0 = [
-      ...[0, 1, 2, 3, 4].map(
-        (i) => `fcall@0 read_file {"folder":"Art","path":"p${i}.png","from":null}`
-      ),
-      ...[0, 1, 2].map((i) => `fcall@0 read_file {"folder":"Art","path":"d${i}.pdf","from":null}`)
-    ]
+    const lines0 = [0, 1, 2, 3, 4].map(
+      (i) => `fcall@0 read_file {"folder":"Art","path":"p${i}.png","from":null}`
+    )
     const s = e.h.chat.createSession()
     await e.h.chat.send(s.id, e.h.draft(['Look at all', ...lines0].join('\n')))
-    for (const k of [0, 1, 2, 3, 5, 6]) {
+    for (const k of [0, 1, 2, 3]) {
       const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting', k)
       await e.h.ok(s.id, a.id, t.key)
     }
     const done = reply(await e.h.idle(s.id))
     const got = cards(done)
-    expect(got.map((c) => c.status)).toEqual([
-      'done',
-      'done',
-      'done',
-      'done',
-      'refused',
-      'done',
-      'done',
-      'refused'
-    ])
+    expect(got.map((c) => c.status)).toEqual(['done', 'done', 'done', 'done', 'refused'])
     expect(got[4].note).toMatch(/4 images already/)
-    expect(got[7].note).toMatch(/2 PDFs already/)
+  })
+
+  it('an image in a tool result counts in the request’s estimate and its upper bound alike (each image once)', () => {
+    const img = (assetId: string, fromFile?: string): ContextImage => ({
+      assetId,
+      handle: fromFile ? 'file' : 'img_1',
+      mime: 'image/png',
+      load: async () => new Uint8Array(),
+      ...(fromFile ? { fromFile, locationFree: true } : {})
+    })
+    const req: ChatRequest = {
+      model: 'm',
+      instructions: 'be brief',
+      tools: [],
+      resumable: false,
+      context: [
+        { key: 'u', role: 'user', text: 'look', images: [img('a1')] },
+        {
+          key: 'a',
+          role: 'assistant',
+          text: '',
+          images: [],
+          toolCalls: [{ id: 'c', name: READ_FILE, args: '{}' }]
+        },
+        {
+          key: 't',
+          role: 'tool',
+          callId: 'c',
+          name: READ_FILE,
+          output: '[Data …]',
+          images: [img('file:ab12', 'Art/p0.png'), img('file:cd34', 'Art/p1.png')]
+        }
+      ]
+    }
+    const dims = (id: string) => (id === 'a1' ? { width: 64, height: 64 } : {})
+    expect(requestSize(req).images).toBe(3)
+    const bound = requestBound(req, dims)
+    expect(bound.images).toEqual([{ width: 64, height: 64 }, {}, {}])
+    // A read image's size isn't an asset's: bounded at its largest.
+    expect(bound.pdfs).toBeUndefined()
   })
 })
 

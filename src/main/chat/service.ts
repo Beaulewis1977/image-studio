@@ -2692,31 +2692,7 @@ export class ChatService {
 
   /** What a chat request holds, for an upper bound (UTF-8 bytes, items, images with their sizes). */
   private requestBound(req: ChatRequest): RequestSize {
-    let bytes = Buffer.byteLength(req.instructions) + Buffer.byteLength(JSON.stringify(req.tools))
-    const images: ImageDims[] = []
-    let pdfs = 0
-    for (const c of req.context) {
-      for (const i of c.images) images.push(this.dims(i.assetId))
-      // Files (Phase 11): text as it's sent (UTF-8: at most 1.5x a UTF-16
-      // file's bytes, the same for UTF-8) with its two marker lines; a byte
-      // is at most a token. PDFs: bounded by the model's input limit.
-      if (c.role === 'user')
-        for (const f of c.files ?? []) {
-          if (f.kind === 'pdf') pdfs++
-          else bytes += Math.ceil(f.bytes * 1.5) + Buffer.byteLength(f.name) * 2 + 40
-        }
-      if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
-      else bytes += Buffer.byteLength(c.text)
-      if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
-    }
-    // The provider's note goes too where the provider resends it (Gemini: the
-    // saved steps of earlier replies, their function calls and results).
-    let items = req.context.length + 1
-    if (req.state) {
-      bytes += Buffer.byteLength(JSON.stringify(req.state.data))
-      items += Object.values(req.state.data).flat(2).length
-    }
-    return { bytes, items, images, ...(pdfs ? { pdfs } : {}) }
+    return requestBound(req, (id) => this.dims(id))
   }
 
   private dims(assetId: string): ImageDims {
@@ -5838,6 +5814,40 @@ const STEERED =
 const UNSAVED =
   'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'
 
+/**
+ * What a chat request holds, for an upper bound (UTF-8 bytes, items, images
+ * with their sizes: `dims` gives an asset's, unknown for anything else, such
+ * as an image the AI's read_file read, so it's bounded at its largest). Every
+ * image in it counts, a tool result's too, as in requestSize.
+ */
+export function requestBound(req: ChatRequest, dims: (assetId: string) => ImageDims): RequestSize {
+  let bytes = Buffer.byteLength(req.instructions) + Buffer.byteLength(JSON.stringify(req.tools))
+  const images: ImageDims[] = []
+  let pdfs = 0
+  for (const c of req.context) {
+    for (const i of c.images) images.push(dims(i.assetId))
+    // Files (Phase 11): text as it's sent (UTF-8: at most 1.5x a UTF-16
+    // file's bytes, the same for UTF-8) with its two marker lines; a byte
+    // is at most a token. PDFs: bounded by the model's input limit.
+    if (c.role === 'user')
+      for (const f of c.files ?? []) {
+        if (f.kind === 'pdf') pdfs++
+        else bytes += Math.ceil(f.bytes * 1.5) + Buffer.byteLength(f.name) * 2 + 40
+      }
+    if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
+    else bytes += Buffer.byteLength(c.text)
+    if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
+  }
+  // The provider's note goes too where the provider resends it (Gemini: the
+  // saved steps of earlier replies, their function calls and results).
+  let items = req.context.length + 1
+  if (req.state) {
+    bytes += Buffer.byteLength(JSON.stringify(req.state.data))
+    items += Object.values(req.state.data).flat(2).length
+  }
+  return { bytes, items, images, ...(pdfs ? { pdfs } : {}) }
+}
+
 /** How big a chat request is: everything in it, with every image (for its estimate). */
 export function requestSize(req: ChatRequest): {
   chars: number
@@ -5846,11 +5856,10 @@ export function requestSize(req: ChatRequest): {
 } {
   let chars = req.instructions.length + JSON.stringify(req.tools).length
   let images = 0
-  const all: Pick<MessageFile, 'kind' | 'bytes' | 'chars'>[] = []
+  const all: MessageFile[] = []
   for (const c of req.context) {
     images += c.images.length
-    // A chat's files (Phase 11), and a PDF the AI's read_file read (Phase 12b).
-    if (c.role === 'user' || c.role === 'tool') all.push(...(c.files ?? []))
+    if (c.role === 'user') all.push(...(c.files ?? []))
     // Text files are text in the request (Phase 11).
     if (c.role === 'user')
       for (const f of c.files ?? []) if (f.kind === 'text') chars += f.chars ?? f.bytes

@@ -81,9 +81,7 @@ export function readWords(r: SentRead): string {
         ? `a search for “${r.query ?? ''}”`
         : r.what === 'image'
           ? 'an image'
-          : r.what === 'pdf'
-            ? 'a PDF'
-            : 'text'
+          : 'text'
   const size =
     r.bytes !== undefined
       ? formatBytes(r.bytes)

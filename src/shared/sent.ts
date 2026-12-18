@@ -43,7 +43,7 @@ export interface SentRead {
   folder: string
   names: string[]
   query?: string
-  what: 'names' | 'text' | 'image' | 'pdf'
+  what: 'names' | 'text' | 'image'
   chars?: number
   bytes?: number
   sha256: string

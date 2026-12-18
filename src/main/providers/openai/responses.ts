@@ -200,24 +200,6 @@ export async function toInput(
             ? { type: 'input_text', text: imageLine(img, 'you') }
             : await inputImage(img)
         )
-      // A PDF the AI's read_file read (Phase 12b): an input_file in its output
-      // ("an array of image or file objects", the function-calling guide).
-      for (const f of it.files ?? []) {
-        const bytes = await loadFile(f)
-        pdfBytes += bytes.byteLength
-        if (pdfBytes > FILES_LIMIT_BYTES)
-          throw new ProviderError(
-            {
-              kind: 'bad_request',
-              title: 'Too many files for one request',
-              message:
-                'The PDFs in this request are over OpenAI’s 50 MB limit for one request. Start a new message.',
-              retryable: false
-            },
-            'no'
-          )
-        parts.push({ type: 'input_file', filename: pdfName(f.name), file_data: pdfDataUrl(bytes) })
-      }
       out.push({ type: 'function_call_output', call_id: it.callId, output: parts })
     }
   }
