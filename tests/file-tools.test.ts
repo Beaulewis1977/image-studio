@@ -13,11 +13,13 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
 import {
+  dataBlock,
   FILE_CANCEL_TELL,
   FILE_REFUSED_TELL,
   LIST_FOLDER,
   READ_FILE,
-  SEARCH_FILES
+  SEARCH_FILES,
+  whereWords
 } from '../src/shared/file-tools'
 import { AccessLog, FILE_ACCESS_LOG } from '../src/main/files/access-log'
 import { FilePreviews } from '../src/main/files/ai-previews'
@@ -1311,6 +1313,53 @@ describe('read_file: images, where the chat model and its provider take them; ne
     const got = cards(done)
     expect(got.map((c) => c.status)).toEqual(['done', 'done', 'done', 'done', 'refused'])
     expect(got[4].note).toMatch(/4 images already/)
+  })
+
+  it('an image’s line counts in the reply’s 200,000 characters: one that would pass it is refused', async () => {
+    const e = await setup('image-chars')
+    await writeFile(join(e.art, 'long.txt'), 'y'.repeat(150_000))
+    await writeFile(join(e.art, 'p.png'), photo(8, 8))
+    const readOf = (path: string, from: number | null): string =>
+      `fcall@0 read_file ${JSON.stringify({ folder: 'Art', path, from })}`
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(
+        [
+          'Read them',
+          readOf('long.txt', 0),
+          readOf('long.txt', 50_000),
+          readOf('long.txt', 100_000),
+          readOf('rest.txt', null),
+          readOf('p.png', null)
+        ].join('\n')
+      )
+    )
+    // What rest.txt's read adds besides its text (its markers' line and end).
+    const around = (n: number): number =>
+      dataBlock(
+        `the user’s file ${whereWords('Art', ['rest.txt'])} · characters 1–${n} of ${n}`,
+        '',
+        '00000000'
+      ).length
+    let used = 0
+    for (let k = 0; k < 4; k++) {
+      const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting', k)
+      used += t.file!.chars!
+      // rest.txt brings the reply to 10 characters under its limit.
+      if (k === 2) {
+        const n = 199_990 - used - around(49_999)
+        expect(around(n)).toBe(around(49_999))
+        await writeFile(join(e.art, 'rest.txt'), 'z'.repeat(n))
+      }
+      await e.h.ok(s.id, a.id, t.key)
+    }
+    expect(used).toBe(199_990)
+    const done = reply(await e.h.idle(s.id))
+    const last = cards(done).at(-1)!
+    expect(last).toMatchObject({ name: READ_FILE, status: 'refused' })
+    expect(last.note).toMatch(/more than 200,000 characters/)
+    expect(last.file).toBeUndefined()
   })
 
   it('an image in a tool result counts in the request’s estimate and its upper bound alike (each image once)', () => {

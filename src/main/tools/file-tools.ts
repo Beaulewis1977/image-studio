@@ -355,6 +355,9 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
       '(the image follows this text)',
       tagFor('')
     )
+    // Its line counts in the reply's characters too, once it's built (round 1).
+    const over = limitProblem(ctx, text.length)
+    if (over) return no('ai-limit', over)
     return checked({
       folderId: folder.id,
       label: folder.label,
