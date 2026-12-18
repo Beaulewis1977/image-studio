@@ -20,6 +20,7 @@ import { sampleChats } from './chats'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { KeyBox } from '../services/secrets'
 import { encodePng, sampleImage } from './png'
+import { prepareSampleFolders } from './files'
 import { perfLibrary } from './perf'
 import { longChat } from './long-chat'
 import { BUILTIN_SKILL_FILES } from '../skills/builtin'
@@ -358,6 +359,8 @@ export async function prepareFixtures(
   await mkdir(layout.libraryDir, { recursive: true })
   if (opts.empty) return
   const now = opts.now ?? Date.now()
+  // File access (Phase 12a): two approved sample folders, outside the app data folder.
+  await prepareSampleFolders(layout.root, layout.dataDir, now)
   const data = sampleData(layout, now)
   const db = join(layout.dataDir, 'db')
   // `--fixture-images=N`: a big library for measuring, made once (only when

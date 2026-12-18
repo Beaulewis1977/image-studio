@@ -302,6 +302,25 @@ describe('importing a backup (on a copy of a data folder)', () => {
     expect(await readFile(join(top, 'jobs.json'), 'utf8')).toBe('{"jobs":[]}')
   })
 
+  it('approved folders and the file-access log are never backed up, and a restore leaves this PC’s as they are (1.11.0)', async () => {
+    const mine = '{"version":1,"folders":[{"id":"0123456789abcdef"}]}'
+    await writeFile(join(data, 'file-access.json'), mine)
+    await writeFile(join(data, 'file-access-log.ndjson'), '{"t":1,"by":"you","action":"preview"}\n')
+    expect(
+      (await dataFiles(data)).filter((f) => f.name.startsWith('file-access')).map((f) => f.name)
+    ).toEqual([])
+    for (const n of ['file-access.json', 'file-access-log.ndjson'])
+      expect(allowedEntry(n), n).toBe(false)
+    const zip = await backupFrom({ library: false })
+    expect((await names(zip)).filter((n) => n.startsWith('file-access'))).toEqual([])
+    // A backup with a folder list in it would be refused (allowedEntry); this
+    // PC's list and log stay through a restore.
+    await prepareImport({ zipPath: zip, dataDir: data })
+    await applyPendingImport(data, library, () => undefined)
+    expect(await readFile(join(data, 'file-access.json'), 'utf8')).toBe(mine)
+    expect(await readFile(join(data, 'file-access-log.ndjson'), 'utf8')).toContain('"preview"')
+  })
+
   describe('review of PR #24', () => {
     it('a library above the data folder never brings keys, phone pairings or caches into the backup', async () => {
       await writeFile(join(dir, 'notes.txt'), 'not an image')

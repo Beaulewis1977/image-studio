@@ -14,7 +14,6 @@ import type {
   ProviderNote,
   CostsStatus
 } from '@shared/api'
-import type { Asset } from '@shared/entities'
 import type { CopyChange } from '@shared/edits'
 import { copyAsPicture, libraryFile } from './gallery/open-copy'
 import { pushRecent } from '@shared/picker'
@@ -25,7 +24,8 @@ import type { AppInfo, ConnectionResult, KeyKind, ThemePref } from '@shared/type
 import { providerSpending } from '@shared/types'
 import type { ChatService } from './chat/service'
 import { lineageTree } from './edits/lineage'
-import { UploadError, type Attached, type AttachedDoc, type UploadStore } from './edits/uploads'
+import { type Attached, type AttachedDoc, type UploadStore } from './edits/uploads'
+import { attachResult } from './edits/attach-result'
 import { DOC_EXTENSIONS, MAX_FILES_PER_MESSAGE, tooManyFiles } from '@shared/documents'
 import { isInside } from './core/safe-paths'
 import {
@@ -487,25 +487,11 @@ export function registerIpc(d: IpcDeps): void {
   handle('assets:get', (_e, id: unknown) => d.db.assets.get(checkId(id, 'image')) ?? null)
 
   // ─── Attachments (Phase 3): copies in the app's data folder; your files are only read ───
-  const attached = async (
+  const attached = (
     name: string,
     get: () => Promise<Attached | AttachedDoc>
-  ): Promise<AttachResult> => {
-    try {
-      const r = await get()
-      // A text file or PDF to discuss (Phase 11).
-      if ('doc' in r) return { ok: true, asset: r.asset, doc: r.doc }
-      const { asset, facts } = r
-      let noLocation: Asset | undefined
-      if (facts.location && d.settings.value.edits.removeLocation)
-        noLocation = (await d.uploads.withoutLocation(asset.id))?.asset
-      return { ok: true, asset, facts, ...(noLocation ? { noLocation } : {}) }
-    } catch (err) {
-      const message = err instanceof UploadError ? err.message : 'The image couldn’t be attached.'
-      if (!(err instanceof UploadError)) log.warn(`Attach failed: ${(err as Error)?.message}`)
-      return { ok: false, name: basename(name), error: message }
-    }
-  }
+  ): Promise<AttachResult> =>
+    attachResult(d.uploads, d.settings.value.edits.removeLocation, name, get)
   // Only paths the native file dialog returned (never one from the window).
   const fromPath = (p: string, documents: boolean): Promise<AttachResult> => {
     // Never the app's own data (keys, records).

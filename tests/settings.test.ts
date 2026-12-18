@@ -297,4 +297,28 @@ describe('status dots', () => {
     expect(a.chat?.[0].message).toMatch(/isn’t available/)
     expect(a.library).toHaveLength(1)
   })
+  it('flags an approved folder that’s paused, not one whose drive is away (Phase 12a)', () => {
+    const folder = (name: string, state: 'ok' | 'offline' | 'paused') => ({
+      id: name,
+      name,
+      path: `D:\\${name}`,
+      addedAt: 1,
+      state
+    })
+    const a = settingsAttention({
+      settings: base(),
+      keys,
+      connection: null,
+      catalog: null,
+      libraryOk: null,
+      folders: [folder('Art', 'ok'), folder('Usb', 'offline'), folder('Notes', 'paused')],
+      now
+    })
+    expect(a.files).toEqual([
+      {
+        message: 'Notes isn’t where it was when you approved it: remove it and add it again.',
+        target: 'files.folders'
+      }
+    ])
+  })
 })

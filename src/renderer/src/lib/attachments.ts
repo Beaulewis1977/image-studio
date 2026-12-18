@@ -7,6 +7,7 @@
 import { useEffect } from 'react'
 import type { AttachResult } from '@shared/api'
 import type { InputPlan } from '@shared/chat'
+import type { MessageFile } from '@shared/documents'
 import type { Asset } from '@shared/entities'
 import {
   inputOrder,
@@ -16,6 +17,7 @@ import {
   type MessageAttachment
 } from '@shared/edits'
 import { api } from './api'
+import { fileTrays } from './composer-drafts'
 import { imageUrl } from './image-url'
 
 export interface TrayItem extends MessageAttachment {
@@ -118,11 +120,19 @@ export function setEditTarget(items: TrayItem[], assetId: string): TrayItem[] {
   )
 }
 
-// ─── The composer's inbox (image cards → the composer) ──────────────────
+// ─── The composer's inbox (image cards and the Files page → the composer) ───
 
-type Inbox = (item: TrayItem, o?: { openMask?: 'mask' | 'markup' }) => void
+/** What arrives in a composer: an image for the tray, or (1.11.0, the Files page) a file to discuss. */
+export type InboxItem = { item: TrayItem; openMask?: 'mask' | 'markup' } | { file: MessageFile }
+type Inbox = (it: InboxItem) => void
 const inboxes = new Map<string, Inbox>()
-const pending = new Map<string, { item: TrayItem; openMask?: 'mask' | 'markup' }[]>()
+const pending = new Map<string, InboxItem[]>()
+
+function deliver(sessionId: string, it: InboxItem): void {
+  const box = inboxes.get(sessionId)
+  if (box) box(it)
+  else pending.set(sessionId, [...(pending.get(sessionId) ?? []), it])
+}
 
 /** Add an image to a chat's composer (it's held until that composer is shown). */
 export function sendToComposer(
@@ -130,17 +140,53 @@ export function sendToComposer(
   item: TrayItem,
   o?: { openMask?: 'mask' | 'markup' }
 ): void {
-  const box = inboxes.get(sessionId)
-  if (box) box(item, o)
-  else pending.set(sessionId, [...(pending.get(sessionId) ?? []), { item, ...o }])
+  deliver(sessionId, { item, ...(o?.openMask ? { openMask: o.openMask } : {}) })
+}
+
+/**
+ * An attach result into a chat's composer (the Files page, 1.11.0): an image
+ * as the image to edit or a reference, a text file or PDF as a file to
+ * discuss. False when it wasn't attached.
+ */
+export function sendResultToComposer(
+  sessionId: string,
+  r: AttachResult,
+  role: 'edit' | 'reference'
+): boolean {
+  if (!r.ok) return false
+  if (r.doc) {
+    deliver(sessionId, {
+      file: {
+        assetId: r.asset.id,
+        name: r.asset.originalName ?? r.asset.name,
+        kind: r.doc.kind,
+        bytes: r.doc.bytes,
+        ...(r.doc.chars !== undefined ? { chars: r.doc.chars } : {})
+      }
+    })
+    return true
+  }
+  const item = fromResult(r, role)
+  if (!item) return false
+  deliver(sessionId, { item })
+  return true
+}
+
+/**
+ * The files to discuss a chat's composer has ('' is Home's): in its tray,
+ * and on their way to it (attached while it isn't shown). The Files page
+ * counts them before it copies one in (at most 10 per message).
+ */
+export function documentsFor(sessionId: string): number {
+  const waiting = (pending.get(sessionId) ?? []).filter((it) => 'file' in it).length
+  return (fileTrays.get(sessionId)?.length ?? 0) + waiting
 }
 
 export function useComposerInbox(sessionId: string | null, fn: Inbox): void {
   useEffect(() => {
     const key = sessionId ?? ''
     inboxes.set(key, fn)
-    for (const p of pending.get(key) ?? [])
-      fn(p.item, p.openMask ? { openMask: p.openMask } : undefined)
+    for (const p of pending.get(key) ?? []) fn(p)
     pending.delete(key)
     return () => {
       if (inboxes.get(key) === fn) inboxes.delete(key)

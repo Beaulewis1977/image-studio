@@ -9,6 +9,8 @@ export interface StubOptions {
    * recipes, 6 of them done (see stub-batch.ts).
    */
   batchJob?: boolean
+  /** File access (Phase 12a): two approved folders, Art and Notes, with sample files (stub-files.ts). */
+  fileFolders?: boolean
   /** "Product photo" has a template (img-1 with mask-1; Phase 14c). */
   presetTemplate?: boolean
   /** “Cozy reading nook” has a video still being made in the background (Phase 9b). */

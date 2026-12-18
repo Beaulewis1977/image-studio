@@ -22,7 +22,8 @@ import {
   Square,
   TriangleAlert,
   X,
-  FileText
+  FileText,
+  FolderOpen
 } from 'lucide-react'
 import {
   DOC_EXTENSIONS,
@@ -55,9 +56,11 @@ import {
   toAttachments,
   useComposerInbox,
   withTemplate,
+  type InboxItem,
   type TrayItem
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
+import { NEW_CHAT, openFiles, useFoldersOnShow } from '@/lib/files'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
@@ -223,6 +226,8 @@ export function Composer({
   /** "Use in Direct" (Phase 14b): the helper reply the text came from (recorded when sent). */
   const [promptBy, setPromptBy] = useState<string | null>(null)
   const sendingRef = useRef(false)
+  /** Approved folders (Phase 12a): the Files page's button shows only when there's one. */
+  const hasFolders = (useFoldersOnShow()?.length ?? 0) > 0
   const [dragging, setDragging] = useState(false)
   /** A pick or copy is under way: both attach buttons wait, so two never overlap. */
   const attachingRef = useRef(false)
@@ -273,11 +278,17 @@ export function Composer({
   useComposerInbox(
     sessionId,
     useCallback(
-      (it: TrayItem, o?: { openMask?: 'mask' | 'markup' }) => {
-        addItem(it)
-        if (o?.openMask) setPainting({ assetId: it.assetId, kind: o.openMask })
+      (it: InboxItem) => {
+        if ('file' in it) {
+          // A file to discuss, from the Files page (1.11.0).
+          const f = it.file
+          setFiles((cur) => (cur.some((x) => x.assetId === f.assetId) ? cur : [...cur, f]))
+          return
+        }
+        addItem(it.item)
+        if (it.openMask) setPainting({ assetId: it.item.assetId, kind: it.openMask })
       },
-      [addItem]
+      [addItem, setFiles]
     )
   )
 
@@ -1144,6 +1155,19 @@ ${notesBlock}`
               data-attach-file
             >
               <FileText />
+            </Button>
+          </Tooltip>
+        )}
+        {hasFolders && (
+          <Tooltip content="Attach from your approved folders (the Files page; read-only)">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="From your folders"
+              onClick={() => openFiles(sessionId ?? NEW_CHAT)}
+              data-from-folders
+            >
+              <FolderOpen />
             </Button>
           </Tooltip>
         )}

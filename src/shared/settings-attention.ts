@@ -5,6 +5,7 @@ import type { SectionId } from './settings-registry'
 import { daysUntil, isShutDown, retirementNote } from './dates'
 import { findModel, type Catalog, type ModelRef } from './providers/types'
 import type { AppSettings, ConnectionResult, KeyStatus } from './types'
+import type { FolderInfo } from './files'
 import { unusableNote } from './model-choice'
 
 export interface Attention {
@@ -20,6 +21,8 @@ export interface AttentionInput {
   catalog: Catalog | null
   /** The library folder exists and can be written. null: not known yet. */
   libraryOk: boolean | null
+  /** Approved folders and where each stands (Phase 12a). Missing or null: not known yet. */
+  folders?: readonly FolderInfo[] | null
   now: Date
 }
 
@@ -91,5 +94,14 @@ export function settingsAttention(input: AttentionInput): Partial<Record<Section
       message: 'The library folder can’t be found or written.',
       target: 'library.folder'
     })
+
+  // An approved folder that's paused (moved, renamed, now a link). One whose
+  // drive isn't connected only waits for it, so it gets no dot.
+  for (const f of input.folders ?? [])
+    if (f.state === 'paused')
+      add('files', {
+        message: `${f.name} isn’t where it was when you approved it: remove it and add it again.`,
+        target: 'files.folders'
+      })
   return out
 }

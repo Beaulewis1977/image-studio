@@ -61,3 +61,15 @@ Read CLAUDE.md → "Skills and tools" before changing anything there. Then:
 - New or changed tool? Registry entry with the right `risk`, approval and estimate; it goes through the gate; a unit test for its strict schema and for what it can't do (custom endpoints send tools without `strict`: the tool checks its own arguments).
 - Direct mode must stay exact: the unit test that compares the outgoing Direct prompt with my text must keep passing.
 - In the PR description, list which skills and tools changed and the skill-picking results (if run).
+
+## File access checklist (Phase 12)
+
+Read CLAUDE.md hard rule 9 first. Then:
+
+- Every access to an approved folder goes through `src/main/files/guard.ts` at the moment it happens (`resolve`, then `read` on one handle); never a path checked earlier, never `fs` on a folder's path directly.
+- The window sends an approved folder's id and the names below it, never a path; a folder is approved only through the main process's folder picker.
+- Never follow a link, junction or shortcut; never write, rename, move or delete in an approved folder; never open a file in another program (no `shell.openPath` / `openExternal` in file access: a test checks).
+- No `files:` channel on the phone's allow-list; approved folders and the access log stay out of settings, backups and the phone.
+- Every refusal is a line in the access log; never a file's content.
+- Accepted (hard rule 9): without native code, the guard can't stop something already running on the PC from swapping a folder for a link (or another folder) and back while it's being read: names, sizes or a file opened in that moment could show. Every lasting change is caught, and an attach is always tied to the preview's SHA-256.
+- A new rule or reader gets a test on a real temp folder, and is broken once on purpose to see a test fail.

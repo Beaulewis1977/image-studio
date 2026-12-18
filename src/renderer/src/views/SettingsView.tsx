@@ -74,6 +74,7 @@ import { PresetList } from '@/components/PresetList'
 import { PreviewInstructions, SkillsSettings } from '@/components/settings/SkillsSettings'
 import { PhoneSettingsSection } from '@/components/settings/PhoneSettings'
 import { BatchFolder } from '@/components/settings/BatchSettings'
+import { AccessLogView, ApprovedFolders } from '@/components/settings/FileAccessSettings'
 import {
   BatchBudgetField,
   BudgetFields,
@@ -389,6 +390,7 @@ function SettingsPage() {
           <SkillsSection />
           <BillingSection />
           <LibrarySection />
+          <FilesSection />
           <GallerySection />
           <PhoneSection />
           <BatchSection />
@@ -1137,6 +1139,23 @@ const GallerySection = memo(function GallerySection() {
           />
         </Row>
       </SettingItem>
+    </SettingsSection>
+  )
+})
+
+const FilesSection = memo(function FilesSection() {
+  return (
+    <SettingsSection id="files">
+      <SettingsSub id="files-folders">
+        <SettingItem id="files.folders">
+          <ApprovedFolders />
+        </SettingItem>
+      </SettingsSub>
+      <SettingsSub id="files-log">
+        <SettingItem id="files.log">
+          <AccessLogView />
+        </SettingItem>
+      </SettingsSub>
     </SettingsSection>
   )
 })

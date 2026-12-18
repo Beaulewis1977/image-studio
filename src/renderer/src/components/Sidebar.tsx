@@ -14,6 +14,7 @@ import {
   Archive,
   ChevronRight,
   Images,
+  FolderOpen,
   Layers,
   Loader2,
   MessageSquare,
@@ -559,6 +560,12 @@ export function Sidebar() {
           icon={<Images />}
           label="Gallery"
           onClick={() => set({ view: 'gallery' })}
+        />
+        <Item
+          active={view === 'files'}
+          icon={<FolderOpen />}
+          label="Files"
+          onClick={() => set({ view: 'files' })}
         />
         <Item
           active={view === 'batch'}

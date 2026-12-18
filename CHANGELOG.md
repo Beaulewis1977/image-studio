@@ -3,6 +3,181 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.11.0: Your folders (the Files page)
+
+Phase 12a: folders on your PC that you approve, read-only, browsed on a new
+**Files** page and attached to a chat from there. Driven only by you: the AI
+can't use them (its file tools are 12b). PC only. No new dependencies or
+hosts; nothing in what's sent to a provider changes (a file you attach goes
+through the same path as Attach images and Attach a file).
+
+### Added
+
+- **Settings → File access** (after Library & files): **Approved folders**,
+  added with the Windows folder picker and removed after you confirm
+  (“Remove access to …? Your files aren’t touched.”; no Undo: adding it
+  again uses the folder picker; a removal that can't be saved says so,
+  “Couldn’t save: it may come back after a restart”, stays removed, and is
+  saved again a little later and when the app quits; the quit writes the
+  list only then, so a file that couldn't be read at the start keeps its
+  folders), each with its
+  state (OK, Not connected, or Paused when it isn't the folder you approved
+  where you approved it, with an amber dot), and the **Access log**. Never reset by
+  Settings, never backed up, never sent to the phone.
+- What can't be approved, with why: a whole drive (USB too), a network
+  folder (a `\\server\share` path, refused before anything is looked up
+  there, or a mapped drive, refused once its real path shows it's on the
+  network), the app's data folder, AppData, Windows,
+  Program Files and ProgramData (in them or holding one, so your user folder
+  too), a key or credential folder, a folder inside or around one you
+  approved, and more than 20.
+- **The Files page** (sidebar, and the palette's Files and Approve a
+  folder…): the approved folders, the open folder as a list or a grid with
+  thumbnails, sorted by name, newest, largest or type (folders first),
+  search by name in the folder and below (a narrow window keeps each name
+  at least 160 px wide: the list drops its Type column first, then
+  Modified, and Size stays; the search box keeps its own row; the folder
+  list and the preview pane narrow first, so it all fits down to the
+  app's 900 px minimum), and a preview pane:
+  - an image up to 40 MP is shown as it is; over 40 MP as a 512 px
+    picture made from the same read whose SHA-256 is attached (never a
+    thumbnail kept from earlier bytes), with a note; an image can be
+    attached only once its preview has shown;
+  - a text file (every type Attach a file takes) as the app reads it, the
+    first 256 KB;
+  - a PDF's size; other kinds, shortcuts and links: what they are;
+  - a file that's probably online-only (OneDrive) isn't read until you click
+    Load preview, and gets no thumbnail.
+- **Attach** from the preview only (so you see a file first): an image as
+  the image to edit or a reference, a text file or PDF as a file, into the
+  chat in "Attach to" (the one you pick, the chat you had open last, or a
+  new chat; the chat whose From your folders opened the page is always
+  there, however old or archived). It attaches exactly what the preview showed (its SHA-256: a
+  file changed since isn't attached and is read again), through the same
+  checks and limits as Attach images and Attach a file (a text file or PDF
+  is refused before it's copied in when that message has 10 files already,
+  counting those still on their way to its composer). Nothing is sent
+  until you press Send. The composer's **From your folders** button opens
+  Files for that chat.
+- **Show in folder** selects a file or folder in Explorer. Nothing opens a
+  file in another program.
+- **The access log**: every folder approved or removed, every file
+  previewed, attached (to which chat, its size and SHA-256) or shown in its
+  folder, and every refusal with why (a request from the window that fails
+  its checks, logged by what was tried only, and a file Attach's own checks
+  refuse included). Never a file's content. Listings,
+  searches and thumbnails aren't logged. Kept 90 days (an older line is
+  never listed), at most 10,000 lines (a line that would pass that trims
+  the oldest first);
+  a folder filter, Refused only, and Clear log (asks first).
+
+### The path guard
+
+Every access goes through one check at the moment it happens
+(`src/main/files/guard.ts`); the window sends an approved folder's id and
+the names below it, never a path:
+
+- the folder must be approved now and still be itself: a folder, not a
+  link, its real path and its identity (the volume's serial number and the
+  folder's file id) the ones recorded when you approved it, so another
+  folder or drive put at the same path is paused;
+- a folder being listed or searched is checked (its identity and real
+  path) just before it's read and again after its names are looked at: a
+  folder swapped meanwhile (for a link or another folder) drops the listing
+  or the whole search;
+- no `..`, `:` (no alternate data streams), device names (CON, NUL, COM1,
+  LPT¹…), or trailing dot or space;
+- each step down is looked at, and a link, junction or mount point is never
+  followed (not even to a place in the same folder); shortcuts (`.lnk`,
+  `.url`) are listed, never read or followed;
+- the real path must equal the folder's plus the names exactly, so an 8.3
+  short name or another letter case is refused;
+- key and credential names are never listed or read, in any letter case:
+  `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.git`, `.codex`,
+  `.claude`, `.gemini`, every name starting with `.env` (`.env`,
+  `.env.local`, `.envrc`, `.env-prod.txt`…), `*.pem`, `*.key`, `*.pfx`,
+  `*.p12`, `*.ppk`, `*.kdbx`, `*.dpapi`, `*.keystore`, `*.jks`, `*.p8`,
+  `*.gpg`, `id_rsa*` (and dsa, ecdsa, ed25519), `credentials`,
+  `credentials*.json`, `client_secret*.json`, `secrets.json`,
+  `secrets.y(a)ml`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`,
+  `.git-credentials`, `.pgpass`, `wallet.dat`;
+- a file with more than one name (a hard link) is refused;
+- a read opens the file once and checks on that handle that it's the same
+  file, within its limit before reading;
+- once a file is open (before a byte is read), before a preview made from a
+  file's details only (another kind, too large, online-only), after a
+  listing or search and before Show in folder, the approved folder itself
+  is checked again (its identity and real path): one replaced while the
+  names below it were walked is refused;
+- each approval has a generation (removing the folder ends it; adding it
+  again is a new one), checked before each step of a listing or search,
+  before a file is opened and after it's read, and before anything is
+  returned: removing a folder stops its listings, searches and waiting
+  thumbnails at their next step, and nothing read from it is returned. An
+  attach is checked last after its read, right before the copy: removed by
+  then, nothing is copied in or kept; read while the folder was approved,
+  it's attached as usual. A search ended by a newer one returns nothing.
+
+### Known limits
+
+- The Windows folder picker and the first check may contact a network
+  drive before it's refused: a mapped drive (Z:\…) is known to be on the
+  network only once its real path is looked up.
+- Without native code, the guard can't stop something already running on
+  your PC from swapping a folder for a link (or another folder) and back
+  while it's being read (Node can't tie a read to a folder's handle):
+  names, sizes and dates from elsewhere could show in a listing or search
+  (a junction there only while it's read), and a file opened in that
+  moment could show in a preview or thumbnail (an approved folder replaced
+  and put back between its checks). Every lasting change is caught, and an
+  attach is always tied to the preview's SHA-256. Accepted (hard rule 9).
+- Removing a folder while one of its files is being read (a large file on a
+  slow drive): the read isn't checked between its pieces, so it finishes,
+  but what it read is dropped: nothing is shown or attached.
+- Two attaches to the same chat at once (one still being copied from a slow
+  drive while Files is closed and opened again) can both pass the 10-file
+  check; Send still refuses a message with more than 10 files.
+- A removal that can't be saved before the app quits (file-access.json
+  can't be written all that time) comes back at the next start; Settings
+  said so when it happened.
+- Online-only files are recognised by a guess (more than 4 KB that takes no
+  room on the disk). A cloud app that reports them otherwise gets its files
+  read (downloaded) for thumbnails; a file the guess catches wrongly needs
+  Load preview.
+- Hard-linked files are refused even when harmless (some backup tools and
+  package stores use them).
+- Hidden and system files (desktop.ini, Thumbs.db) are listed: the app
+  can't read Windows' hidden flag without native code.
+- The key and credential list works by name only: a secret in a file with
+  an ordinary name isn't recognised. Approve only folders you mean to use.
+- A PDF's pages aren't previewed (only its size), and there's no Markdown
+  rendering, SVG, HEIC, video or Office preview.
+- Search is by name only, at most 50,000 entries, 32 levels, 500 results or
+  10 s. A folder shows its first 10,000 entries.
+- Folders aren't watched: a change made in Explorer shows after Refresh or
+  when you open the folder again.
+- A file you change after attaching it: the copy taken when you attached it
+  is what's sent (as with Attach images).
+- Attachments put in a chat's composer from Files are kept while the window
+  is open (as for images from the gallery).
+- Kept: the Known limits of 1.9.1 to 1.10.2.
+
+### Behind the scenes
+
+- `src/shared/files.ts` (names, credential names, limits, the words for
+  every refusal), `src/main/files/guard.ts`, `store.ts` (file-access.json),
+  `access-log.ts` (file-access-log.ndjson), `explorer.ts`, and
+  `src/main/ipc-files.ts`. None of the `files:` channels is on the phone's
+  allow-list. Attach's result code moved to `src/main/edits/attach-result.ts`
+  (used by Attach images, Attach a file and the Files page).
+- Each guard rule was removed once on purpose and a test failed (`..` on its
+  own is also refused by the trailing-dot rule). Tests on real temp folders
+  for every threat, the explorer and the store; browser tests for the page
+  and Settings; the accessibility check covers the page.
+- Fixtures mode approves two sample folders (Art and Notes, outside its app
+  data folder, shown as `C:\Users\alex\Pictures\Art` and
+  `C:\Users\alex\Documents\Notes`) and never shows a folder picker.
+
 ## 1.10.2: An OK counts only for its card
 
 Money fixes from 1.10.1's review: an OK counts only for the card it was

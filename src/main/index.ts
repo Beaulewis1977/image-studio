@@ -111,6 +111,12 @@ import { webAssets } from './phone/web-assets'
 import type { ImageKind } from './phone/server'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
+import { registerFilesIpc } from './ipc-files'
+import { FileGuard, systemFolders } from './files/guard'
+import { FolderStore, FILE_ACCESS_FILE } from './files/store'
+import { AccessLog, FILE_ACCESS_LOG } from './files/access-log'
+import { FileExplorer } from './files/explorer'
+import { attachResult } from './edits/attach-result'
 import { registerBatchIpc } from './ipc-batch'
 import { BatchStore, mainFolderProblem } from './batch/store'
 import { BatchService, batchTrashHooks, jobKey, type JobOps } from './batch/service'
@@ -1059,6 +1065,36 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fixtures: FIXTURES,
     openExternal: (url) => shell.openExternal(url)
   })
+  // File access (Phase 12a): your approved folders, read-only, PC only. In
+  // fixtures mode the sample folders live outside AppData (no system folders
+  // to keep out there, and no folder of yours is ever picked).
+  const fileFolders: { store?: FolderStore } = {}
+  const fileGuard = new FileGuard({
+    dataDir,
+    systemDirs: layout ? [] : systemFolders(process.env),
+    folders: () => fileFolders.store?.list() ?? []
+  })
+  const folderStore = new FolderStore(join(dataDir, FILE_ACCESS_FILE), [dataDir], fileGuard)
+  fileFolders.store = folderStore
+  await folderStore.load()
+  const accessLog = new AccessLog(join(dataDir, FILE_ACCESS_LOG), [dataDir])
+  void accessLog.trim()
+  registerFilesIpc({
+    explorer: new FileExplorer({
+      guard: fileGuard,
+      folders: folderStore,
+      log: accessLog,
+      render: thumbWorker.render,
+      attach: (bytes, name, documents) =>
+        attachResult(uploads, settings.value.edits.removeLocation, name, () =>
+          uploads.add(bytes, name, documents)
+        ),
+      showInFolder: (p) => shell.showItemInFolder(p),
+      chatTitle: (id) => db.sessions.get(id)?.title
+    }),
+    window: () => mainWindow,
+    fixtures: FIXTURES
+  })
 
   const send = (channel: string, value: unknown): void => {
     const w = mainWindow
@@ -1181,7 +1217,10 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
           optionMemory.flush(),
           db.flush(),
           trash.flush(),
-          endpoints.flush()
+          endpoints.flush(),
+          // File access (Phase 12a): only a change not saved yet (a removal
+          // whose save failed); nothing changed, nothing is written.
+          folderStore.flush()
         ]).catch(() => undefined)
         await fake?.close().catch(() => undefined)
         await fakeco?.close().catch(() => undefined)

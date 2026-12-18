@@ -75,7 +75,11 @@ export const NEVER_BACKED_UP = [
   'perf-sources',
   'models-cache.json',
   // Phase 9a: the Gemini models list (read again with the key in use).
-  'gemini-models-cache.json'
+  'gemini-models-cache.json',
+  // Phase 12a: the folders you approved and the file-access log. A restore
+  // never approves a folder; this PC's list and log stay as they are.
+  'file-access.json',
+  'file-access-log.ndjson'
 ] as const
 
 const SETTINGS = 'settings.json'
