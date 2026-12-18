@@ -24,6 +24,15 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
     ]
   },
   {
+    group: 'Files',
+    items: [
+      ['↑+↓', 'Move through a folder (← and → too in the grid)'],
+      ['Enter', 'Open the selected folder'],
+      ['Backspace', 'Up a folder (or Alt+↑)'],
+      ['Esc', 'Clear the search']
+    ]
+  },
+  {
     group: 'Chat',
     items: [
       [`${MOD}+Enter`, 'Send (queued while a reply works)'],

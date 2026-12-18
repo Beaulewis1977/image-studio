@@ -10,6 +10,7 @@ export type NavView =
   | 'session'
   | 'project'
   | 'gallery'
+  | 'files'
   | 'batch'
   | 'billing'
   | 'archived'

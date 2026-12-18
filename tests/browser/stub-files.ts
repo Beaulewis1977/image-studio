@@ -46,6 +46,8 @@ export interface FilesStubState {
   previewHold: (() => void)[] | null
   /** Names hidden in every listing (keys and credentials). */
   hidden: number
+  /** Every attach finds the file changed since its preview (the SHA-256 differs). */
+  changed: boolean
 }
 
 /** A 1×1 PNG (every image's preview and thumbnail in the stub). */
@@ -115,7 +117,8 @@ export function newFilesStub(withFolders: boolean): FilesStubState {
     removed: [],
     listHold: null,
     previewHold: null,
-    hidden: 0
+    hidden: 0,
+    changed: false
   }
 }
 
@@ -327,7 +330,8 @@ export function filesApi(
       const name = names.at(-1) ?? 'file'
       const f = folder(id)
       if (!f) return { ok: false, name, error: REFUSED['not-approved'] }
-      if (sha256 !== stubSha(id, names)) return { ok: false, name, error: REFUSED.mismatch }
+      if (s.changed || sha256 !== stubSha(id, names))
+        return { ok: false, name, error: REFUSED.mismatch }
       const n = nodeAt(f, names)
       if (!n || n.kind !== 'file') return { ok: false, name, error: REFUSED['not-found'] }
       s.log.push({

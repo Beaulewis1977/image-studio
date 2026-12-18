@@ -22,7 +22,8 @@ import {
   Square,
   TriangleAlert,
   X,
-  FileText
+  FileText,
+  FolderOpen
 } from 'lucide-react'
 import {
   DOC_EXTENSIONS,
@@ -59,6 +60,7 @@ import {
   type TrayItem
 } from '@/lib/attachments'
 import { drafts, fileTrays, trays } from '@/lib/composer-drafts'
+import { NEW_CHAT, openFiles, useFoldersOnShow } from '@/lib/files'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from '../ui/dialog'
 import { AttachmentTray, type TrayActions } from './AttachmentTray'
@@ -224,6 +226,8 @@ export function Composer({
   /** "Use in Direct" (Phase 14b): the helper reply the text came from (recorded when sent). */
   const [promptBy, setPromptBy] = useState<string | null>(null)
   const sendingRef = useRef(false)
+  /** Approved folders (Phase 12a): the Files page's button shows only when there's one. */
+  const hasFolders = (useFoldersOnShow()?.length ?? 0) > 0
   const [dragging, setDragging] = useState(false)
   /** A pick or copy is under way: both attach buttons wait, so two never overlap. */
   const attachingRef = useRef(false)
@@ -1151,6 +1155,19 @@ ${notesBlock}`
               data-attach-file
             >
               <FileText />
+            </Button>
+          </Tooltip>
+        )}
+        {hasFolders && (
+          <Tooltip content="Attach from your approved folders (the Files page; read-only)">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="From your folders"
+              onClick={() => openFiles(sessionId ?? NEW_CHAT)}
+              data-from-folders
+            >
+              <FolderOpen />
             </Button>
           </Tooltip>
         )}

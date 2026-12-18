@@ -21,6 +21,7 @@ export type View =
   | 'session'
   | 'project'
   | 'gallery'
+  | 'files'
   | 'batch'
   | 'billing'
   | 'archived'
@@ -98,6 +99,7 @@ export function readLastView(): Pick<State, 'view' | 'sessionId' | 'projectId'> 
       'session',
       'project',
       'gallery',
+      'files',
       'batch',
       'billing',
       'archived',

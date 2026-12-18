@@ -12,6 +12,7 @@ import { toast } from 'sonner'
 import {
   FolderOpen,
   Images,
+  FolderLock,
   Layers,
   Keyboard,
   MessageSquare,
@@ -39,6 +40,7 @@ import { openProject, openSession, refreshModels, requestScreen, useApp } from '
 import { MOD } from '@/lib/utils'
 import { onPhone } from '@/lib/platform'
 import { testConnection } from '@/lib/account'
+import { approveFolderFlow } from '@/lib/files'
 import { ProjectDot } from './brand'
 import { Shortcut } from './ui/kbd'
 
@@ -274,6 +276,20 @@ function PaletteBody() {
                 onSelect={run(() => set({ view: 'gallery' }))}
               >
                 Gallery
+              </Item>
+              <Item
+                value="files folders explorer browse approved pc"
+                icon={<FolderOpen />}
+                onSelect={run(() => set({ view: 'files' }))}
+              >
+                Files
+              </Item>
+              <Item
+                value="approve a folder file access read-only"
+                icon={<FolderLock />}
+                onSelect={run(() => void approveFolderFlow())}
+              >
+                Approve a folder…
               </Item>
               <Item
                 value="batch spreadsheet csv recipes jobs chunks"

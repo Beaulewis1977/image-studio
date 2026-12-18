@@ -6,7 +6,13 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { AccessLogEntry, FolderInfo } from '@shared/files'
 import { api, errorMessage } from '@/lib/api'
-import { logWords, refreshFolders, stateWords, useFoldersOnShow } from '@/lib/files'
+import {
+  approveFolderFlow,
+  logWords,
+  refreshFolders,
+  stateWords,
+  useFoldersOnShow
+} from '@/lib/files'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/checkbox'
@@ -43,20 +49,8 @@ export function ApprovedFolders() {
   const [busy, setBusy] = useState(false)
   const add = async (): Promise<void> => {
     setBusy(true)
-    try {
-      const r = await api.approveFolder()
-      if (!r) return
-      if (!r.ok) {
-        toast.error('That folder wasn’t approved', { description: r.error })
-        return
-      }
-      toast.success(`${r.folder.name} is approved (read-only)`)
-    } catch (e) {
-      toast.error('Couldn’t approve a folder', { description: errorMessage(e) })
-    } finally {
-      setBusy(false)
-      await refreshFolders()
-    }
+    await approveFolderFlow()
+    setBusy(false)
   }
   const remove = async (f: FolderInfo): Promise<void> => {
     try {

@@ -25,7 +25,7 @@ describe('accessibility of the main screens', () => {
   for (const mode of ['Light theme', 'Dark theme'] as const)
     it(`no serious problems (${mode.toLowerCase()})`, async ({ skip }) => {
       if (!h?.browser) return skip(unavailableReason)
-      const page = await openApp(h)
+      const page = await openApp(h, { fileFolders: true })
       try {
         await theme(page, mode)
         const side = page.locator('[data-main-sidebar]')
@@ -36,6 +36,9 @@ describe('accessibility of the main screens', () => {
         await side.getByRole('button', { name: /^Gallery/ }).click()
         await page.locator('[data-gallery-grid] [role="gridcell"]').first().waitFor()
         problems.push(...(await check(page, 'Gallery')))
+        await side.getByRole('button', { name: /^Files/ }).click()
+        await page.locator('[data-files-list]').waitFor()
+        problems.push(...(await check(page, 'Files')))
         await side.getByRole('button', { name: /^Billing/ }).click()
         problems.push(...(await check(page, 'Billing')))
         await side.getByText('Brand kit').first().click()

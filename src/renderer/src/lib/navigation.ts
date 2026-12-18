@@ -247,6 +247,7 @@ const VIEW_LABEL: Record<NavState['view'], string> = {
   session: 'Chat',
   project: 'Project',
   gallery: 'Gallery',
+  files: 'Files',
   batch: 'Batch',
   billing: 'Billing',
   archived: 'Archived',
