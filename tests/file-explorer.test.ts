@@ -160,7 +160,15 @@ beforeEach(async () => {
   fsHook.afterOpen = null
   explorer = new FileExplorer({
     guard,
-    folders: { list: () => folders } as never,
+    folders: {
+      list: () => folders,
+      // As the folder store does: out of the list, or null when it isn't there.
+      remove: async (id: string) => {
+        const folder = folders.find((f) => f.id === id)
+        folders = folders.filter((f) => f.id !== id)
+        return folder ? { folder, saved: true } : null
+      }
+    } as never,
     log: accessLog,
     render: async (bytes, mime, size) => {
       rendered.push({ bytes: bytes.byteLength, mime, size })
@@ -207,6 +215,22 @@ const okList = async (names: string[] = []) => {
   if (!r.ok) throw new Error(r.error)
   return r.listing
 }
+
+describe('removing a folder', () => {
+  it('a second removal of the same folder is refused, and logged', async () => {
+    expect(await explorer.remove(ID)).toEqual({
+      ok: true,
+      folder: { id: ID, name: 'Art' },
+      saved: true
+    })
+    expect(await explorer.remove(ID)).toMatchObject({ ok: false, code: 'not-approved' })
+    const lines = await accessLog.list()
+    expect(lines.map((e) => [e.action, e.tried, e.code, e.folderId])).toEqual([
+      ['refused', 'remove', 'not-approved', ID],
+      ['remove', undefined, undefined, ID]
+    ])
+  })
+})
 
 describe('listing', () => {
   it('lists kinds from lstat; links and shortcuts listed, keys and credentials left out', async () => {

@@ -247,7 +247,8 @@ export class FileExplorer {
     id: string
   ): Promise<FileResult<{ folder: { id: string; name: string }; saved: boolean }>> {
     const r = await this.d.folders.remove(id)
-    if (!r) return { ok: false, code: 'not-approved', error: REFUSED['not-approved'] }
+    // Not approved (removed already, say a second time): refused, and logged.
+    if (!r) return this.fail(new FileAccessError('not-approved'), 'remove', id)
     const f = r.folder
     void this.d.log.add({ action: 'remove', folderId: f.id, folder: f.name, path: f.real })
     return { ok: true, folder: { id: f.id, name: f.name }, saved: r.saved }
