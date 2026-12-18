@@ -73,7 +73,8 @@ const TRIED_WORDS: Record<NonNullable<AccessLogEntry['tried']>, string> = {
   preview: 'a preview',
   attach: 'attaching',
   show: 'Show in folder',
-  switch: '“The AI may read”'
+  switch: '“The AI may read”',
+  read: 'the AI reading a file'
 }
 
 /** One log line in words. */

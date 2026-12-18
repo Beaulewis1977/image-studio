@@ -63,7 +63,7 @@ import {
   type ToolCall
 } from '../providers/types'
 import { needsOk } from '../tools/approval'
-import { CREATE_IMAGE, EDIT_IMAGE } from '../tools/image-tools'
+import { CREATE_IMAGE, CREATE_VIDEO, EDIT_IMAGE } from '../tools/image-tools'
 import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
 import type { FilePreviews } from '../files/ai-previews'
@@ -186,8 +186,12 @@ export class ToolRunner {
     /** The tools this request offered (a call to any other is refused, never run). */
     offered: ReadonlySet<string>,
     user?: Message,
-    /** load_skill was called in the same step (Phase 14a): an image call waits for the next step. */
-    skillStep = false
+    /**
+     * load_skill was called in the same step (Phase 14a, true): an image call
+     * waits for the next step. 'file': a file tool was (Phase 12b): an image
+     * or video call waits for the next step, once what was read is seen.
+     */
+    skillStep: boolean | 'file' = false
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const h = this.h
     const at = rt.log.get(asstId)?.text.length ?? 0
@@ -242,12 +246,29 @@ export class ToolRunner {
     }
     // Read the skill first (Phase 14a): an image call in the same step as
     // load_skill is refused (free; nothing is sent), and made in the next step.
-    if (skillStep && plugin && (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE)) {
+    if (skillStep === true && plugin && (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE)) {
       const note = 'Waits for the skill: made in the next step.'
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
       return {
         item: answer(
           `Not done (nothing was sent): read the skill first. Call ${call.name} again in your next step, using the skill.`
+        ),
+        cost: ZERO_COST
+      }
+    }
+    // Read the file first (Phase 12b): an image or video call in the same step
+    // as a file tool is refused (free; nothing is sent), and made in the next
+    // step, once the chat model has seen what was read.
+    if (
+      skillStep === 'file' &&
+      plugin &&
+      (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE || call.name === CREATE_VIDEO)
+    ) {
+      const note = 'Waits for the file: made in the next step.'
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
+      return {
+        item: answer(
+          `Not done (nothing was sent): read the file first. Call ${call.name} again in your next step, using what you read.`
         ),
         cost: ZERO_COST
       }

@@ -534,6 +534,39 @@ export class FileExplorer {
     }
   }
 
+  // ─── The AI's read (Phase 12b) ─────────────────────────────────────────
+
+  /**
+   * A file's bytes for the AI's read_file: only in a folder the AI may read
+   * (checked before the read and after it), through the guard (one handle,
+   * the same file, its limit before a byte is read), never an online-only
+   * file (reading it would download it before your OK), a shortcut or a kind
+   * the AI doesn't read (`kinds`). Refusals are the AI's lines in the log.
+   * Nothing goes anywhere from here: the file card shows it first.
+   */
+  async readForAi(
+    id: string,
+    names: string[],
+    kinds: readonly FileType[]
+  ): Promise<FileResult<{ type: FileType; bytes: Uint8Array }>> {
+    try {
+      this.aiAllowed(id)
+      const r = await this.d.guard.resolve(id, names, 'file')
+      const type = fileTypeOf(names.at(-1) ?? '')
+      if (type === 'shortcut') throw new FileAccessError('shortcut')
+      if (!kinds.includes(type)) throw new FileAccessError('ai-kind')
+      if (isOnlineOnly(r.st)) throw new FileAccessError('online-only')
+      const max = readLimit(type)
+      if (r.st.size > BigInt(max)) throw new FileAccessError('too-large', tooLargeWords(type))
+      const bytes = await this.d.guard.read(r, max)
+      this.d.guard.live(r)
+      this.aiAllowed(id)
+      return { ok: true, type, bytes }
+    } catch (err) {
+      return this.fail(err, 'read', id, names, 'ai')
+    }
+  }
+
   // ─── Preview, attach, Show in folder ───────────────────────────────────
 
   /** What the preview pane shows for a file. An online-only file only when `force`. */

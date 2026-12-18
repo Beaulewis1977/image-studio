@@ -33,6 +33,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
+import { isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -395,6 +396,15 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
       const afterTool =
         last?.type === 'function_result' ||
         (last?.type === 'user_input' && /^\[Result of /.test(lastUserText([last])))
+      // Tests only (Phase 12b): scripted calls (tools/fake-script.ts), the
+      // step counted by the runs of results after the user's message.
+      const isResult = (s: Json): boolean =>
+        s.type === 'function_result' ||
+        (s.type === 'user_input' && /^\[Result of /.test(lastUserText([s])))
+      const userAt = input.map((s) => s.type === 'user_input' && !isResult(s)).lastIndexOf(true)
+      const scripted = isScripted(prompt)
+        ? scriptedCalls(prompt, stepOf(input.slice(userAt + 1), isResult), tools)
+        : null
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const send = (data: Json): void => {
         res.write(`event: ${String(data.event_type)}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -416,8 +426,16 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         VIDEO_WORDS.test(prompt) &&
         input.filter((s) => s.type === 'function_result').length < 3
       const wantsTool =
-        (!afterTool || again) && (IMAGE_WORDS.test(said(prompt)) || !!forced?.length)
-      const reply = wantsTool ? 'On it. ' : afterTool ? 'All done. ' : `Gemini heard: ${prompt}`
+        !scripted && (!afterTool || again) && (IMAGE_WORDS.test(said(prompt)) || !!forced?.length)
+      const reply = scripted
+        ? scripted.length
+          ? 'Looking. '
+          : 'Done reading. '
+        : wantsTool
+          ? 'On it. '
+          : afterTool
+            ? 'All done. '
+            : `Gemini heard: ${prompt}`
       // quiet…: a tool call with no text before it.
       const quiet = wantsTool && scenario.startsWith('quiet')
       if (!quiet) {
@@ -438,6 +456,23 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
         index++
       }
       let status = 'completed'
+      // Tests only (Phase 12b): the scripted calls for this step.
+      for (const [k, c] of (scripted ?? []).entries()) {
+        const callId = `fc${n}s${k}`
+        send({
+          event_type: 'step.start',
+          index,
+          step: { type: 'function_call', id: callId, name: c.name, arguments: {} }
+        })
+        send({
+          event_type: 'step.delta',
+          index,
+          delta: { type: 'arguments_delta', arguments: JSON.stringify(c.args) }
+        })
+        send({ event_type: 'step.stop', index })
+        index++
+        status = 'requires_action'
+      }
       if (wantsTool) {
         const edit =
           (forced?.includes('edit_image') || /\b(edit|change|darker)\b/i.test(prompt)) &&

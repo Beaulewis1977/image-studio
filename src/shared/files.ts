@@ -189,9 +189,18 @@ export type LogAction =
   | 'list'
   | 'search'
   | 'read'
-/** What was tried when something was refused (switch: "The AI may read"). */
+/** What was tried when something was refused (switch: "The AI may read"; read: the AI's read_file). */
 export type LogTried =
-  'approve' | 'remove' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show' | 'switch'
+  | 'approve'
+  | 'remove'
+  | 'list'
+  | 'search'
+  | 'thumbnail'
+  | 'preview'
+  | 'attach'
+  | 'show'
+  | 'switch'
+  | 'read'
 
 /**
  * One line of the access log (file-access-log.ndjson): never a file's
@@ -394,6 +403,8 @@ export type RefusalCode =
   | 'not-for-ai'
   | 'ai-limit'
   | 'ai-request'
+  | 'online-only'
+  | 'ai-kind'
 
 /** The words for each refusal (some get the folder's name or the size added by the caller). */
 export const REFUSED: Record<RefusalCode, string> = {
@@ -437,5 +448,8 @@ export const REFUSED: Record<RefusalCode, string> = {
     'The AI may not read that folder: only folders with “The AI may read” on (Settings → File access).',
   'ai-limit': 'This reply has reached the file limit (what it may read in one reply).',
   'ai-request':
-    'The chat model’s request wasn’t one the file tools take (a folder it may read, names below it), so nothing was read.'
+    'The chat model’s request wasn’t one the file tools take (a folder it may read, names below it), so nothing was read.',
+  'online-only':
+    'This file is probably online-only (OneDrive): reading it would download it, so the AI doesn’t read it. Make it available on this PC first.',
+  'ai-kind': 'The AI can read text files only.'
 }

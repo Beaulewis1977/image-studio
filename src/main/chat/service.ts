@@ -193,6 +193,7 @@ import {
 import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
+import { FILE_TOOLS } from '@shared/file-tools'
 import { FilePreviews } from '../files/ai-previews'
 import { ClipRunner } from './clips'
 
@@ -4035,7 +4036,13 @@ export class ChatService {
       // A skill read in this step (Phase 14a): an image call of the app's tools
       // in the same step is refused (free), so the image is made in the next
       // step, with the skill read.
+      // A file read in this step (Phase 12b) likewise: an image or video call
+      // waits for the next step, once what was read is seen.
       const skillStep = outcome.toolCalls.some((c) => c.name === LOAD_SKILL)
+        ? true
+        : outcome.toolCalls.some((c) => FILE_TOOLS.includes(c.name))
+          ? ('file' as const)
+          : false
       for (const call of outcome.toolCalls) {
         const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user, skillStep)
         toolCost = addCosts(toolCost, r.cost)
