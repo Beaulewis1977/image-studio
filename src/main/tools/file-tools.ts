@@ -220,8 +220,8 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
       names: p.names,
       ...(p.query !== undefined ? { query: p.query } : {}),
       sent,
-      chars: p.text.length,
-      ...(p.file ? { bytes: p.file.bytes.byteLength } : {}),
+      // An image: its bytes (what the log shows); names and text: characters.
+      ...(p.file ? { bytes: p.file.bytes.byteLength } : { chars: p.text.length }),
       sha256: p.sha256,
       ...(to ? { to } : {}),
       chat: d.chatTitle(ctx.sessionId) ?? 'a chat'

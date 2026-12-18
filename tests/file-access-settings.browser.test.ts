@@ -247,22 +247,28 @@ describe('Settings → File access', () => {
         `files.log = [
           { t: 1, by: 'you', action: 'ai-on', folderId: 'a1b2c3d4e5f60718', folder: 'Art' },
           { t: 2, by: 'ai', action: 'read', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['notes.md'], sent: true, chars: 1234, sha256: '${'ab'.repeat(32)}', to: 'OpenAI · GPT-6 Luna', chat: 'Fox cards' },
-          { t: 3, by: 'ai', action: 'list', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: [], sent: false, chat: 'Fox cards' }
+          { t: 3, by: 'ai', action: 'list', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: [], sent: false, chat: 'Fox cards' },
+          { t: 4, by: 'ai', action: 'read', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['fox.png'], sent: true, chars: 180, bytes: 412000, sha256: '${'cd'.repeat(32)}', to: 'OpenAI · GPT-6 Luna', chat: 'Fox cards' }
         ]`
       )
       await openFileAccess(page)
       const log = page.locator('[data-setting-id="files.log"]')
       const lines = log.locator('[data-log-action]')
-      await expect.poll(() => lines.count()).toBe(3)
-      expect(await lines.nth(0).locator('[data-log-ai]').count()).toBe(1)
-      expect(await lines.nth(0).textContent()).toContain('Listed Art · not sent (Fox cards)')
-      expect(await lines.nth(1).textContent()).toContain(
+      await expect.poll(() => lines.count()).toBe(4)
+      // An image: its bytes, never its line's characters.
+      expect(await lines.nth(0).textContent()).toContain(
+        'Read Art › fox.png · sent to OpenAI · GPT-6 Luna in Fox cards (402 KB)'
+      )
+      expect(await lines.nth(0).textContent()).not.toContain('characters')
+      expect(await lines.nth(1).locator('[data-log-ai]').count()).toBe(1)
+      expect(await lines.nth(1).textContent()).toContain('Listed Art · not sent (Fox cards)')
+      expect(await lines.nth(2).textContent()).toContain(
         'Read Art › notes.md · sent to OpenAI · GPT-6 Luna in Fox cards (1,234 characters)'
       )
-      expect(await lines.nth(2).locator('[data-log-ai]').count()).toBe(0)
-      expect(await lines.nth(2).textContent()).toContain('The AI may read Art')
+      expect(await lines.nth(3).locator('[data-log-ai]').count()).toBe(0)
+      expect(await lines.nth(3).textContent()).toContain('The AI may read Art')
       await log.getByRole('switch', { name: 'The AI only' }).click()
-      await expect.poll(() => lines.count()).toBe(2)
+      await expect.poll(() => lines.count()).toBe(3)
     } finally {
       await closePage(page)
     }

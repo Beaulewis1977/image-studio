@@ -97,10 +97,10 @@ export function logWords(e: AccessLogEntry): string {
   return `${what}${where ? ` ${where}` : ''}${query}${chat}${ai}${why}`
 }
 
-/** What an AI line sent: characters or bytes. */
+/** What an AI line sent: an image's bytes, else characters (names and text). */
 function sizeWords(e: AccessLogEntry): string {
-  if (e.chars !== undefined) return ` (${e.chars.toLocaleString('en-US')} characters)`
   if (e.bytes !== undefined) return ` (${formatBytes(e.bytes)})`
+  if (e.chars !== undefined) return ` (${e.chars.toLocaleString('en-US')} characters)`
   return ''
 }
 

@@ -1221,7 +1221,15 @@ describe('read_file: images, where the chat model and its provider take them; ne
         })
       }
     }
-    expect((await lines(e))[0]).toMatchObject({ by: 'ai', action: 'read', sent: true })
+    // The log says an image's bytes (never its line's characters).
+    const logged = (await lines(e))[0]
+    expect(logged).toMatchObject({
+      by: 'ai',
+      action: 'read',
+      sent: true,
+      bytes: expect.any(Number)
+    })
+    expect(logged.chars).toBeUndefined()
   })
 
   it('never a PDF, even with a chat model that takes PDFs: its card couldn’t show its pages (refused before it’s read; nothing goes)', async () => {
