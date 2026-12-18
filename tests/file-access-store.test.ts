@@ -259,7 +259,7 @@ describe('the access log', () => {
     expect(await readFile(logFile, 'utf8')).toBe(before)
   })
 
-  it('drops only lines older than 90 days, and lists only lines it wrote', async () => {
+  it('never lists a line older than 90 days, trimmed yet or not, and lists only lines it wrote', async () => {
     const day = 24 * 60 * 60 * 1000
     await writeFile(
       logFile,
@@ -273,9 +273,36 @@ describe('the access log', () => {
         .map((r) => JSON.stringify(r))
         .join('\n') + '\n'
     )
-    expect((await accessLog.list()).map((e) => e.t)).toEqual([now - 89 * day, now - 91 * day])
-    await accessLog.trim()
+    // Not trimmed yet: the old line is still in the file, never listed.
     expect((await accessLog.list()).map((e) => e.t)).toEqual([now - 89 * day])
+    // A line passes 90 days while the app runs: no longer listed.
+    now += 2 * day
+    expect(await accessLog.list()).toEqual([])
+    now -= 2 * day
+    await accessLog.trim()
+    expect((await readFile(logFile, 'utf8')).trim().split('\n')).toHaveLength(1)
+    expect((await accessLog.list()).map((e) => e.t)).toEqual([now - 89 * day])
+  })
+
+  it('never holds more than 10,000 lines after a line is added', async () => {
+    const day = 24 * 60 * 60 * 1000
+    const full = Array.from({ length: 10_000 }, (_, i) =>
+      JSON.stringify({ t: now - day + i, by: 'you', action: 'show' })
+    )
+    const lineCount = async (): Promise<number> =>
+      (await readFile(logFile, 'utf8')).trim().split('\n').length
+    // Full when the app starts (trimmed, nothing to drop), then a line: the oldest go.
+    await writeFile(logFile, full.join('\n') + '\n')
+    await accessLog.trim()
+    await accessLog.add({ action: 'preview', folderId: 'a', names: ['fox.png'] })
+    expect(await lineCount()).toBeLessThanOrEqual(10_000)
+    expect((await accessLog.list({ limit: 1 }))[0].action).toBe('preview')
+    // Full, and never trimmed by this run (no start): the first line trims too.
+    await writeFile(logFile, full.join('\n') + '\n')
+    const fresh = new AccessLog(logFile, [data], () => now)
+    await fresh.add({ action: 'show', folderId: 'b' })
+    expect(await lineCount()).toBeLessThanOrEqual(10_000)
+    expect((await fresh.list({ limit: 1 }))[0].folderId).toBe('b')
   })
 
   it('clears (after you confirm, in the window)', async () => {

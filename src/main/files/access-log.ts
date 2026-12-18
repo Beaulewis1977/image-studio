@@ -5,10 +5,13 @@
 // file's content, never a key. Listings, searches and thumbnails aren't
 // recorded (only names and pictures on your own screen).
 //
-// Kept 90 days and at most 10,000 lines: trimmed when the app starts and
-// every 500 lines after. Never backed up, never sent to the phone. Clear log
-// (Settings → File access, after you confirm) empties it. A line that can't
-// be written is said so in the app's log; nothing else stops because of it.
+// Kept 90 days and at most 10,000 lines: trimmed when the app starts, and
+// whenever a line would pass 10,000 (down to 9,500, so a burst of lines
+// doesn't rewrite the file for each one); a line older than 90 days is never
+// listed, trimmed yet or not. Never backed up, never sent to the phone. Clear
+// log (Settings → File access, after you confirm) empties it. A line that
+// can't be written is said so in the app's log; nothing else stops because
+// of it.
 
 import { LOG_KEEP_DAYS, LOG_MAX_LINES, type AccessLogEntry, type LogAction } from '@shared/files'
 import { log } from '../core/logger'
@@ -17,7 +20,8 @@ import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
 export const FILE_ACCESS_LOG = 'file-access-log.ndjson'
 
 const DAY = 24 * 60 * 60 * 1000
-const TRIM_EVERY = 500
+/** A line that would pass LOG_MAX_LINES trims the log to this many fewer. */
+const ROOM = 500
 const ACTIONS: readonly LogAction[] = ['approve', 'remove', 'preview', 'attach', 'show', 'refused']
 
 /** A line read back: only the shape the app writes. */
@@ -43,7 +47,8 @@ export interface LogFilter {
 export class AccessLog {
   /** Writes run one at a time (lines in order, a trim never between a read and its rewrite). */
   private queue: Promise<unknown> = Promise.resolve()
-  private appended = 0
+  /** Lines in the file, as last counted (null: not counted yet). */
+  private lines: number | null = null
 
   constructor(
     private readonly path: string,
@@ -61,16 +66,22 @@ export class AccessLog {
   add(e: Omit<AccessLogEntry, 't' | 'by'>): Promise<void> {
     const entry: AccessLogEntry = { t: this.now(), by: 'you', ...e }
     return this.serial(async () => {
+      // Never past 10,000 lines: not counted yet, or full, trims first (a trim
+      // that fails is said so; the line is still written).
+      if (this.lines === null || this.lines >= LOG_MAX_LINES)
+        await this.trimNow(LOG_MAX_LINES - ROOM - 1).catch((err: unknown) => {
+          log.warn(`Couldn’t trim the file-access log: ${(err as Error).message}`)
+        })
       try {
         await appendNdjson(this.path, [entry], this.roots)
-        if (++this.appended % TRIM_EVERY === 0) await this.trimNow()
+        if (this.lines !== null) this.lines++
       } catch (err) {
         log.warn(`Couldn’t write the file-access log: ${(err as Error).message}`)
       }
     })
   }
 
-  /** Keep the last 90 days, at most 10,000 lines (when the app starts, and every 500 lines). */
+  /** Keep the last 90 days, at most 10,000 lines (when the app starts). */
   trim(): Promise<void> {
     return this.serial(() =>
       this.trimNow().catch((err: unknown) => {
@@ -79,25 +90,27 @@ export class AccessLog {
     )
   }
 
-  private async trimNow(): Promise<void> {
+  /** Keep the last 90 days, at most `max` lines; counts what's kept. */
+  private async trimNow(max = LOG_MAX_LINES): Promise<void> {
+    this.lines = null
     const { rows, unreadable } = await readNdjson<unknown>(this.path)
     if (unreadable) return
     const from = this.now() - LOG_KEEP_DAYS * DAY
-    const kept = rows
-      .filter((r): r is AccessLogEntry => valid(r) && r.t >= from)
-      .slice(-LOG_MAX_LINES)
+    const kept = rows.filter((r): r is AccessLogEntry => valid(r) && r.t >= from).slice(-max)
     if (kept.length !== rows.length) await writeNdjson(this.path, kept, this.roots)
+    this.lines = kept.length
   }
 
-  /** The lines, newest first. */
+  /** The lines, newest first (never one older than 90 days, trimmed yet or not). */
   async list(f: LogFilter = {}): Promise<AccessLogEntry[]> {
     await this.queue
     const { rows } = await readNdjson<unknown>(this.path)
     const out: AccessLogEntry[] = []
     const limit = Math.max(1, Math.min(f.limit ?? 500, LOG_MAX_LINES))
+    const from = this.now() - LOG_KEEP_DAYS * DAY
     for (let i = rows.length - 1; i >= 0 && out.length < limit; i--) {
       const r = rows[i]
-      if (!valid(r)) continue
+      if (!valid(r) || r.t < from) continue
       if (f.folderId && r.folderId !== f.folderId) continue
       if (f.refusedOnly && r.action !== 'refused') continue
       out.push(r)
@@ -109,7 +122,7 @@ export class AccessLog {
   clear(): Promise<void> {
     return this.serial(async () => {
       await writeNdjson(this.path, [], this.roots)
-      this.appended = 0
+      this.lines = 0
       log.info('The file-access log was cleared')
     })
   }
