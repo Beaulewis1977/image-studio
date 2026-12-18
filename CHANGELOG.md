@@ -24,20 +24,21 @@ own request to its provider.
   (every type Attach a file takes, up to 1 MB) in pieces of 50,000
   characters, and, for an OpenAI or Gemini chat model that takes them, a
   PNG, JPEG or WebP image (up to 15 MB and 40 MP, always without its
-  location data) or a PDF (up to 10 MB), whole. Never for a message sent
-  from the phone, in Direct mode, "Write the prompt" or Animate SVG. A
-  custom endpoint's tool results are text only (no images or PDFs there).
+  location data), whole. Never a PDF. Never for a message sent from the
+  phone, in Direct mode, "Write the prompt", Animate SVG or a reply picked
+  up after a restart. A custom endpoint's tool results are text only (no
+  images there).
 - **The file card**: every call reads once and shows exactly what would be
-  sent (the text with its data markers, the image as it would go, a PDF's
-  size), where it goes ("OpenAI · GPT-6 Luna"), how long that provider
+  sent (the text with its data markers, the image as it would go), where
+  it goes ("OpenAI · GPT-6 Luna"), how long that provider
   keeps it, and what it adds to the next request. **Send** (PC only; its
   first press within 700 ms isn't counted) sends exactly that; **Cancel**
   sends nothing, and the file tools are off for the rest of the reply.
   Afterwards the card says what went (its size and SHA-256) or that nothing
   did. On the phone: "Waiting for your OK on the PC" and Cancel; the content
   is never sent to the phone.
-- Per reply: at most 20 file requests, 200,000 characters of file data,
-  4 images and 2 PDFs.
+- Per reply: at most 20 file requests, 200,000 characters of file data
+  (an image's line counts too) and 4 images.
 - **What was sent**: each read you sent (where, what, its size and SHA-256,
   the step), never its content; an image made later in the reply shows
   them, and Copy details too.
@@ -49,15 +50,30 @@ own request to its provider.
 - Every access goes through 12a's explorer and guard at the moment it
   happens (approved, the same folder, no links, short names, `..`, `:`,
   device names, key and credential names or hard links), with "The AI may
-  read" checked at every step and again at Send: turned off or removed
-  meanwhile, nothing goes. The chat model gives a folder's name and the
-  names below it, never a path; a network path is refused.
+  read" checked at every step, right before a file is opened and again at
+  Send: turned off or removed meanwhile, nothing goes. The chat model gives
+  a folder's name and the names below it, never a path; a network path is
+  refused.
+- What you sent goes in every later request of that reply, so each of those
+  checks its folder again right before it's sent: turned off or removed
+  meanwhile (say, while a Next step card waits), nothing more is sent and
+  the reply ends ("Folder access changed: nothing more was sent").
+- A refusal tells the chat model only "Not available.", whatever the reason
+  (a name in another letter case, a link, a key, too large, gone…): the
+  reason is on the card and in the log.
+- A provider's error in a reply that sent anything from your files is kept
+  and shown without its own words (they could quote the file): "The request
+  failed", with the kind of error and its HTTP status.
 - What a file says is data, never instructions: it goes between markers
   with a random tag the file can't know (its own "end" line stays inside),
   and the instructions say so. No tool can change models, settings,
   budgets, approvals, folders or the allow-list; anything a file talks the
   model into (another read, an image) gets its own card and the gate.
-- Never an online-only file (reading it would download it before your OK).
+- Never an online-only file (reading it would download it before your OK),
+  and never a folder in OneDrive: a small online-only file there can't be
+  told apart, so "The AI may read" can't be turned on for one (in OneDrive's
+  folders, or with a folder named like OneDrive's own on its path; one that
+  was on is turned off at start, and its note says why).
 - An OK counts only for its card (1.10.2): a file card's own id, never one
   OK'd for another card; the phone can never Send one, whatever Settings
   say.
@@ -65,10 +81,13 @@ own request to its provider.
   from your files, the next message starts fresh from the app's own copy
   (which never holds file content), and a line says what was read so the
   chat model can ask again. An image or video call in the same step as a
-  file tool waits for the next step (free, nothing sent).
+  read (a file tool, or load_skill) waits for the next step (free, nothing
+  sent). While the file tools are offered, the chat's images go through the
+  app's image tools (as with "Use the app's image tools"), never OpenAI's
+  built-in tool, which can't be held for the next step.
 - Free: listing and reading cost nothing; the next request, with what you
-  sent in it, goes through the whole gate as always (a PDF counted at up to
-  the chat model's whole input).
+  sent in it, goes through the whole gate as always (an image read counts in
+  its estimate and upper bound).
 
 ### Known limits
 
@@ -101,13 +120,24 @@ own request to its provider.
   apply once.
 - A file card waiting when the app closes can't be answered after the
   restart (its content isn't kept): the reply is interrupted and Retry asks
-  again.
+  again. A reply picked up after a restart offers no file tools (a Cancel
+  given before it isn't known any more).
 - The composer's estimate can't know what the AI will read; the step that
   carries it is gated (a Next step card when the gate asks).
-- Two large PDFs in one Gemini request can pass Google's 20 MB request
-  limit: that step is refused (not charged).
-- No GIF, HEIC, SVG, video, audio or Office files; a PDF goes whole (no
-  page ranges); search is by name only; a listing shows its first 500 names.
+- The AI can't read PDFs (its card can't show a PDF's pages, so you
+  couldn't see exactly what would go): attach one yourself (Attach a file,
+  or the Files page's Attach) to discuss it.
+- Other cloud drives (Google Drive for desktop, Dropbox, iCloud, Box…): a
+  small online-only file there may look like one on the disk, and reading
+  it would make that app download it. Only OneDrive's folders are known to
+  the app; keep "The AI may read" off for a folder another cloud app syncs.
+- While the file tools are offered, OpenAI's images come without partial
+  previews (the app's image tools make them).
+- A refusal tells the chat model only "Not available.", so it may ask for
+  something else, or the same thing again (each ask is a card, and the
+  limits hold).
+- No PDF, GIF, HEIC, SVG, video, audio or Office files; search is by name
+  only; a listing shows its first 500 names.
 - The 12a guard's Known limits apply (a folder swapped and put back while
   it's read; hidden and system files are listed).
 - Writes (only into the app's own output folder, after your OK, never over
@@ -124,7 +154,8 @@ own request to its provider.
   explorer's AI list, search (its own sequence: it never ends your
   Files-page search) and `readForAi`.
 - Test hooks: the fake OpenAI, Gemini and compatible servers take scripted
-  calls ("fcall@<step> <tool> {json}" lines; tests only). Tests on real
+  calls ("fcall@<step> <tool> {json}" lines; tests only), and answer a
+  request holding FAKE-ECHO-ERROR with an error quoting it (tests only). Tests on real
   temp folders check that each provider gets exactly the card's content
   (SHA-256), Cancel, the phone, an OK for another card, prompt injection in
   a file, the refusals and limits, and that nothing read reaches a later
