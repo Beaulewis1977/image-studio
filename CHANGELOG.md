@@ -82,11 +82,11 @@ own request to its provider.
 - Never an online-only file (reading it would download it before your OK),
   and never a folder in OneDrive: a small online-only file there can't be
   told apart, so "The AI may read" can't be turned on for one (in OneDrive's
-  folders or holding one, or with a folder named like OneDrive's own on its
-  path; one that was on is turned off at start, and its note says why). The
-  AI's list, search and read also refuse any path with a folder whose name
-  starts with "OneDrive" (any letter case) below an approved folder, and
-  its search never goes into one.
+  folders or holding one, or with a folder whose name starts with "OneDrive",
+  any letter case, on its path, its own name included; one that was on is
+  turned off at start, and its note says why). The AI's list, search and
+  read also refuse any path with a folder whose name starts with "OneDrive"
+  below an approved folder, and its search never goes into one.
 - An OK counts only for its card (1.10.2): a file card's own id, never one
   OK'd for another card; the phone can never Send one, whatever Settings
   say.
@@ -125,6 +125,9 @@ own request to its provider.
   message's instructions (never their paths).
 - File names, sizes and SHA-256s of what the AI read are kept with the
   chat (its cards, What was sent) and backed up with it; never the content.
+  A card also keeps its approved folder's id (the app's own, never a path),
+  in backups too, where it points to nothing (approved folders are never
+  backed up); the phone never gets it.
 - After a reply that sent something from your files, the next message
   can't reuse the provider's note: on Gemini, earlier turns go as plain text
   (their thought signatures aren't kept); on OpenAI, cached input may not
@@ -150,9 +153,10 @@ own request to its provider.
   the app; keep "The AI may read" off for a folder another cloud app syncs.
 - OneDrive is known by its environment variables and its folders' names
   only: a folder holding OneDrive's (your user folder, say) can't get "The
-  AI may read", and a folder named "OneDrive…" below an approved one is
-  never read by the AI, even if OneDrive doesn't sync it. Your own Files
-  page is unchanged.
+  AI may read", nor can a folder whose own name, or a folder's on its path,
+  starts with "OneDrive" ("OneDriveBackup" too), and a folder named
+  "OneDrive…" below an approved one is never read by the AI, even if
+  OneDrive doesn't sync any of them. Your own Files page is unchanged.
 - While the file tools are offered, OpenAI's images come without partial
   previews (the app's image tools make them).
 - A refusal tells the chat model only "Not available.", so it may ask for
