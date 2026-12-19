@@ -153,32 +153,32 @@ export function oneDriveFolders(env: NodeJS.ProcessEnv): string[] {
   return [...new Set(out.filter((p): p is string => !!p && isAbsolute(p)))]
 }
 
-/** The name OneDrive gives its own folder ("OneDrive", "OneDrive - Contoso"). */
-const ONEDRIVE_NAME = /^onedrive(?:\s*-\s*.+)?$/i
+/**
+ * A folder name the AI's file tools never go into (round 2 of the review):
+ * one starting with "OneDrive", in any letter case (OneDrive's own folders
+ * are named so), wherever it is below an approved folder, and (round 3) in
+ * the approved folder's own path too (inOneDrive).
+ */
+export function oneDriveNamed(name: string): boolean {
+  return /^onedrive/i.test(name)
+}
 
 /**
  * A folder in OneDrive (Phase 12b, round 1 of the review): inside one of
  * OneDrive's folders or holding one (round 2: an approved parent would
- * reach it below), or with a folder named like OneDrive's own on its path.
- * A small online-only file there can't be told from one on the disk without
- * native code (it takes no room either way), and reading it would download
- * it before your OK: so the AI never reads a folder in OneDrive.
+ * reach it below), or with a folder whose name starts with "OneDrive" (any
+ * letter case, the same rule as below an approved folder: round 3) anywhere
+ * on its path, itself included. A small online-only file there can't be
+ * told from one on the disk without native code (it takes no room either
+ * way), and reading it would download it before your OK: so the AI never
+ * reads a folder in OneDrive. The switch, the check at start and every AI
+ * access (FolderStore.aiOn) use it.
  */
 export function inOneDrive(paths: readonly string[], oneDrive: readonly string[]): boolean {
   return paths.some(
     (p) =>
-      oneDrive.some((d) => isInside(p, d) || isInside(d, p)) ||
-      p.split(/[\\/]/).some((n) => ONEDRIVE_NAME.test(n))
+      oneDrive.some((d) => isInside(p, d) || isInside(d, p)) || p.split(/[\\/]/).some(oneDriveNamed)
   )
-}
-
-/**
- * A folder name the AI's file tools never go into (round 2 of the review):
- * one starting with "OneDrive", in any letter case (OneDrive's own folders
- * are named so), wherever it is below an approved folder.
- */
-export function oneDriveNamed(name: string): boolean {
-  return /^onedrive/i.test(name)
 }
 
 /** Probably online-only (OneDrive Files On-Demand): bigger than a few KB, with no room taken on the disk. */

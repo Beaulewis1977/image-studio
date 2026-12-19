@@ -315,6 +315,36 @@ describe('approved folders', () => {
       await again.idle()
     })
 
+    it('never on for a folder whose own name, or a folder’s on its path, starts with “OneDrive” (any letter case; round 3 of the review)', async () => {
+      for (const d of ['OneDriveBackup', 'onedrive2', 'ONEDRIVE old/Cards'])
+        await mkdir(join(root, d), { recursive: true })
+      const backup = await store.add(join(root, 'OneDriveBackup'))
+      const two = await store.add(join(root, 'onedrive2'))
+      const cards = await store.add(join(root, 'ONEDRIVE old', 'Cards'))
+      const art = await store.add(join(root, 'Art'))
+      // The switch: never on (no OneDrive environment variable here: by the name alone).
+      for (const f of [backup, two, cards]) {
+        expect(await codeOf(store.setAi(f.id, true)), f.name).toBe('ai-onedrive')
+        expect(store.aiOn(f.id)).toBe(false)
+        expect(store.aiNote(f.id)).toMatch(/^The AI can’t read a folder in OneDrive/)
+      }
+      await store.setAi(art.id, true)
+      await store.idle()
+      // On from before (as an older start left it): turned off at start, and
+      // every AI access (aiOn, through the explorer's aiAllowed) refuses it.
+      const file = join(data, FILE_ACCESS_FILE)
+      const saved = JSON.parse(await readFile(file, 'utf8')) as { ai: string[] }
+      await writeFile(file, JSON.stringify({ ...saved, ai: [backup.id, two.id, cards.id, art.id] }))
+      const again = newStore()
+      await again.load()
+      expect(again.aiFolders().map((f) => f.id)).toEqual([art.id])
+      for (const f of [backup, two, cards]) {
+        expect(again.aiOn(f.id), f.name).toBe(false)
+        expect(again.aiNote(f.id)).toMatch(/^“The AI may read” was turned off\./)
+      }
+      await again.idle()
+    })
+
     it('off whose save fails says so, stays off, and is saved again when the app quits', async () => {
       const art = await store.add(join(root, 'Art'))
       await store.setAi(art.id, true)
