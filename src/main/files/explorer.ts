@@ -70,7 +70,13 @@ import { decodeText, isPdf } from '../edits/documents'
 import { inspectImage, sniffType } from '../edits/inspect'
 import type { ThumbRenderer, ThumbSize } from '../gallery/thumbs'
 import type { AccessLog, LogFilter } from './access-log'
-import { FileAccessError, isOnlineOnly, type FileGuard, type Resolved } from './guard'
+import {
+  FileAccessError,
+  isOnlineOnly,
+  oneDriveNamed,
+  type FileGuard,
+  type Resolved
+} from './guard'
 import type { FolderStore } from './store'
 
 /** Images the app previews and attaches (by their bytes). */
@@ -318,6 +324,8 @@ export class FileExplorer {
   ): Promise<FileResult<{ listing: FolderListing }>> {
     try {
       if (ai) this.aiAllowed(id)
+      // Never into a folder named like OneDrive's (round 2 of the review).
+      if (ai && names.some(oneDriveNamed)) throw new FileAccessError('ai-onedrive')
       const r = await this.d.guard.resolve(id, names, 'folder')
       // The folder resolve() found (its identity), at its own real path, just
       // before it's read and again after its names and their lstat: a swap in
@@ -388,6 +396,8 @@ export class FileExplorer {
     if (!q) return { ok: true, result: { hits: [], stopped: false } }
     try {
       if (ai) this.aiAllowed(id)
+      // Never in or into a folder named like OneDrive's (round 2 of the review).
+      if (ai && names.some(oneDriveNamed)) throw new FileAccessError('ai-onedrive')
       const r = await this.d.guard.resolve(id, names, 'folder')
       const live = (): void => {
         this.d.guard.live(r)
@@ -449,6 +459,7 @@ export class FileExplorer {
             }
             if (
               e.kind === 'folder' &&
+              !(ai && oneDriveNamed(n)) &&
               dir.level + 1 < SEARCH_LIMITS.levels &&
               at.length < MAX_LEVELS
             )
@@ -555,6 +566,8 @@ export class FileExplorer {
   ): Promise<FileResult<{ type: FileType; bytes: Uint8Array }>> {
     try {
       this.aiAllowed(id)
+      // Never in a folder named like OneDrive's (round 2 of the review).
+      if (names.slice(0, -1).some(oneDriveNamed)) throw new FileAccessError('ai-onedrive')
       const r = await this.d.guard.resolve(id, names, 'file')
       const type = fileTypeOf(names.at(-1) ?? '')
       if (type === 'shortcut') throw new FileAccessError('shortcut')

@@ -303,6 +303,42 @@ describe('the AI’s read (Phase 12b)', () => {
     expect(fsHook.opened.filter((o) => o.startsWith(art))).toEqual([])
   })
 
+  it('never in or into a folder named like OneDrive’s (any letter case): list, search and read refuse it, and search doesn’t go in (round 2 of the review)', async () => {
+    aiIds.add(ID)
+    for (const d of ['OneDrive - Contoso', 'onedrive', 'Cards/OneDriveTemp'])
+      await mkdir(join(art, d), { recursive: true })
+    for (const d of ['OneDrive - Contoso', 'onedrive', 'Cards/OneDriveTemp'])
+      await writeFile(join(art, d, 'fox synced.txt'), 'SYNCED')
+    for (const names of [['OneDrive - Contoso'], ['onedrive'], ['Cards', 'OneDriveTemp']]) {
+      expect(await explorer.list(ID, names, true), names.join('/')).toMatchObject({
+        ok: false,
+        code: 'ai-onedrive'
+      })
+      expect(await explorer.search(ID, names, 'fox', true)).toMatchObject({
+        ok: false,
+        code: 'ai-onedrive'
+      })
+      expect(await explorer.readForAi(ID, [...names, 'fox synced.txt'], ['text'])).toMatchObject({
+        ok: false,
+        code: 'ai-onedrive'
+      })
+    }
+    // A search from the folder finds the rest, never a name inside them.
+    const r = await explorer.search(ID, [], 'fox', true)
+    const hits = r.ok ? r.result.hits.map((x) => x.names.join('/')) : []
+    expect(hits).toContain('fox.png')
+    expect(hits.filter((x) => /synced/.test(x))).toEqual([])
+    // A file named so (not a folder) is read as any other.
+    await writeFile(join(art, 'OneDrive notes.md'), 'Plain')
+    expect(await explorer.readForAi(ID, ['OneDrive notes.md'], ['text'])).toMatchObject({
+      ok: true
+    })
+    expect(fsHook.opened.filter((o) => /synced/.test(o))).toEqual([])
+    expect((await accessLog.list()).filter((l) => l.code === 'ai-onedrive')).toHaveLength(9)
+    // Yours (the Files page) still can.
+    expect(await explorer.list(ID, ['onedrive'])).toMatchObject({ ok: true })
+  })
+
   it('turned off while the file is looked up: it’s never opened', async () => {
     aiIds.add(ID)
     // The guard has found the file; "The AI may read" goes off before it's read.

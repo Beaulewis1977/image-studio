@@ -456,5 +456,5 @@ export const REFUSED: Record<RefusalCode, string> = {
     'This file is probably online-only (OneDrive): reading it would download it, so the AI doesn’t read it. Make it available on this PC first.',
   'ai-kind': 'The AI can read text files only.',
   'ai-onedrive':
-    'The AI can’t read a folder in OneDrive: a small file there may be online-only, and the app can’t tell without downloading it. Copy the files to a folder outside OneDrive and approve that one.'
+    'The AI can’t read a folder in OneDrive, one holding it or one named like it: a small file there may be online-only, and the app can’t tell without downloading it. Copy the files to a folder outside OneDrive and approve that one.'
 }

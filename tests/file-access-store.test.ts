@@ -296,6 +296,25 @@ describe('approved folders', () => {
       await again.idle()
     })
 
+    it('never on for a folder holding OneDrive’s own (an approved parent would reach it below; round 2 of the review)', async () => {
+      await mkdir(join(root, 'Home', 'OneDrive', 'Cards'), { recursive: true })
+      await mkdir(join(root, 'Docs'), { recursive: true })
+      // This PC's OneDrive is Home/OneDrive (its environment variable).
+      const again = newStore(() => 1000, [join(root, 'Home', 'OneDrive')])
+      await again.load()
+      const home = await again.add(join(root, 'Home'))
+      const docs = await again.add(join(root, 'Docs'))
+      expect(await codeOf(again.setAi(home.id, true))).toBe('ai-onedrive')
+      expect(again.aiOn(home.id)).toBe(false)
+      expect(again.aiNote(home.id)).toMatch(
+        /^The AI can’t read a folder in OneDrive, one holding it/
+      )
+      // Beside it, not holding it: as before.
+      await again.setAi(docs.id, true)
+      expect(again.aiOn(docs.id)).toBe(true)
+      await again.idle()
+    })
+
     it('off whose save fails says so, stays off, and is saved again when the app quits', async () => {
       const art = await store.add(join(root, 'Art'))
       await store.setAi(art.id, true)
