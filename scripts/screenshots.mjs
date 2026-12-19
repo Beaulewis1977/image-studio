@@ -7,15 +7,21 @@
 //
 // The "no real data" check: before every capture, the page's whole HTML and
 // the values typed into its fields are searched for this PC's user name, home
-// folder and checkout path (in any slash form) and for anything that looks
-// like a real OpenAI key. If any is found, the script stops and nothing more
-// is saved. It reads text, not pixels: what's drawn on a canvas or shown in an
-// image isn't checked, so look over the new shots before committing them.
+// folder and checkout path (in any slash form), this PC's time zone (its IANA
+// name and its Windows name) and for anything that looks like a real OpenAI
+// key. If any is found, the script stops and nothing more is saved. It reads
+// text, not pixels: what's drawn on a canvas or shown in an image isn't
+// checked, so look over the new shots before committing them.
+//
+// The app and the phone's browser run at UTC (TZ=UTC; the phone's context
+// timezoneId), so no shot shows this PC's time zone (Billing's settings name
+// it, and dates follow it).
 //
 // Each run uses its own temp fixtures folder (STUDIO_FIXTURES_DIR), removed
 // at the end, so it never touches .fixtures-data or the real app data.
 
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,6 +37,12 @@ const forms = (p) => [p, p.replace(/\\/g, '/'), p.replace(/\\/g, '\\\\')]
 const forbidden = [...forms(homedir()), ...forms(root), ...(user.length >= 3 ? [user] : [])].map(
   (s) => s.toLowerCase()
 )
+// This PC's time zone, read here (this script runs in it; the app doesn't).
+const pcZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const pcZoneName = /\(([^)]+)\)\s*$/.exec(new Date().toString())?.[1]
+const zones = [pcZone, pcZoneName]
+  .filter((z) => z && !/^(etc\/)?(utc|gmt)$|coordinated universal time/i.test(z))
+  .map((z) => z.toLowerCase())
 const realKey = /\bsk-(?!fake-)[A-Za-z0-9_-]{12,}/
 
 async function assertNoRealData(win, name) {
@@ -50,6 +62,8 @@ async function assertNoRealData(win, name) {
     )
   if (realKey.test(html))
     throw new Error(`Screenshot “${name}” would show something like a real API key. Nothing saved.`)
+  if (zones.some((z) => html.includes(z)))
+    throw new Error(`Screenshot “${name}” would show this PC's time zone. Nothing saved.`)
 }
 
 async function launch(opts = {}) {
@@ -61,6 +75,7 @@ async function launch(opts = {}) {
       ...process.env,
       STUDIO_FIXTURES: '1',
       STUDIO_FIXTURES_DIR: dir,
+      TZ: 'UTC',
       ...(opts.empty ? { STUDIO_FIXTURES_EMPTY: '1' } : {})
     }
   })
@@ -89,13 +104,28 @@ async function launch(opts = {}) {
 // SHOTS=name,name saves only those (the rest of the run still goes through).
 const only = process.env.SHOTS ? process.env.SHOTS.split(',') : null
 
-const shot = async (win, name, { keepMouse = false } = {}) => {
+// `around`: a close-up of that element (with a margin) instead of the window.
+const shot = async (win, name, { keepMouse = false, around } = {}) => {
   if (only && !only.includes(name)) return
   // Out of the way, so no hover highlight shows (unless the shot is of a menu under it).
   if (!keepMouse) await win.mouse.move(1435, 600)
   await win.waitForTimeout(350)
   await assertNoRealData(win, name)
-  await win.screenshot({ path: join(out, `${name}.png`) })
+  let clip
+  if (around) {
+    const b = await around.boundingBox()
+    if (!b) throw new Error(`Screenshot “${name}”: its element isn't on screen.`)
+    const m = 24
+    const x = Math.max(0, b.x - m)
+    const y = Math.max(0, b.y - m)
+    clip = {
+      x,
+      y,
+      width: Math.min(1440 - x, b.width + 2 * m),
+      height: Math.min(900 - y, b.height + 2 * m)
+    }
+  }
+  await win.screenshot({ path: join(out, `${name}.png`), ...(clip ? { clip } : {}) })
   console.log('saved', name)
 }
 
@@ -112,6 +142,8 @@ const go = async (win, view) => {
     const names = {
       home: 'New chat',
       gallery: 'Gallery',
+      files: 'Files',
+      batch: 'Batch',
       billing: 'Billing',
       trash: 'Trash',
       settings: 'Settings',
@@ -123,6 +155,19 @@ const go = async (win, view) => {
     btn?.click()
   }, view)
   await win.waitForTimeout(400)
+}
+
+/** The first of `ports` nothing listens on (127.0.0.1). */
+async function freePort(ports) {
+  for (const port of ports) {
+    const free = await new Promise((resolve) => {
+      const s = createServer()
+      s.once('error', () => resolve(false))
+      s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)))
+    })
+    if (free) return port
+  }
+  throw new Error(`No free local port for the phone screenshots (tried ${ports.join(', ')}).`)
 }
 
 const failures = []
@@ -321,7 +366,14 @@ const failures = []
 
     // Phase 6: Settings → Phone & remote (a fake Tailscale in fixtures mode),
     // with the pairing QR code; then the phone app itself, paired with that
-    // code, at a phone's size (served by the app on 127.0.0.1).
+    // code, at a phone's size (served by the app on 127.0.0.1). If the local
+    // port is taken (the installed app running with phone access on, say),
+    // this run's app uses the first free one of a few others instead.
+    const port = await freePort([47822, 47832, 47842, 47852])
+    await win.evaluate(async (p) => {
+      const s = await window.studio.getSettings()
+      await window.studio.updateSettings({ phone: { ...s.phone, port: p } })
+    }, port)
     await win.evaluate(() => window.studio.phoneStart())
     const pairing = await win.evaluate(() => window.studio.phonePair())
     await go(win, 'settings')
@@ -344,7 +396,8 @@ const failures = []
         deviceScaleFactor: 2,
         isMobile: true,
         hasTouch: true,
-        colorScheme: 'dark'
+        colorScheme: 'dark',
+        timezoneId: 'UTC'
       })
       const phone = await ctx.newPage()
       phone.on('pageerror', (e) => problems.push(`phone pageerror: ${e.message}`))
@@ -366,6 +419,101 @@ const failures = []
       await browser.close()
       await win.evaluate(() => window.studio.phoneStop())
     }
+
+    // After the phone (its chat list stays as it was): 1.11's Files page and
+    // Settings → File access, the providers' settings, the Batch page, the
+    // viewer's print guides, the Create picker's video models and, last (it
+    // adds a chat to the sidebar), 1.12's file card.
+    const settingsAt = async (id) => {
+      await go(win, 'settings')
+      await win.evaluate((i) => document.querySelector(`[data-menu-item="${i}"]`)?.click(), id)
+      await win.waitForTimeout(900)
+    }
+    // A toast (e.g. "Added 6 starter print sizes") is gone before the next shot.
+    const noToasts = () =>
+      win
+        .locator('[data-sonner-toast]')
+        .first()
+        .waitFor({ state: 'detached', timeout: 15_000 })
+        .catch(() => {})
+    await go(win, 'files')
+    await win.locator('[data-rail-folder]', { hasText: 'Art' }).first().click()
+    await win.getByRole('radio', { name: 'Grid' }).click()
+    await win.locator('[data-file-name="fox.png"]').first().click()
+    await win.locator('[data-preview-image]').first().waitFor()
+    await win.waitForTimeout(900)
+    await shot(win, 'files')
+
+    await settingsAt('files')
+    const aiSwitch = win.getByRole('switch', { name: 'The AI may read Art' })
+    if ((await aiSwitch.getAttribute('aria-checked')) !== 'true') await aiSwitch.click()
+    await win.locator('[aria-label="The AI may read Art"][aria-checked="true"]').waitFor()
+    await win.waitForTimeout(600)
+    await shot(win, 'settings-file-access')
+
+    await settingsAt('account-custom')
+    await shot(win, 'settings-endpoints')
+    await settingsAt('account-models')
+    await shot(win, 'settings-models')
+
+    await go(win, 'batch')
+    await win.locator('[data-batch-job]').first().click()
+    await win.locator('[data-batch-rows]').first().waitFor()
+    await win.waitForTimeout(900)
+    await shot(win, 'batch')
+
+    await settingsAt('library')
+    await win.getByRole('button', { name: 'Add starter print sizes' }).click()
+    await win.locator('[data-print-size]').first().waitFor()
+    await go(win, 'home')
+    await win
+      .locator('[data-main-sidebar]')
+      .locator('[data-sidebar-section="pinned"]')
+      .getByText('Mascot: friendly fox barista')
+      .click()
+    await win.waitForSelector('[data-image-card="done"] img')
+    await win
+      .locator('[data-image-card="done"]')
+      .first()
+      .locator('button[aria-label="Open full size"]')
+      .first()
+      .dispatchEvent('click')
+    await win.locator('[data-viewer-stage]').waitFor()
+    await win.getByRole('button', { name: 'Print guides' }).click()
+    const guideSize = win.getByRole('combobox', { name: 'Print size for the guides' })
+    await guideSize.selectOption({ index: 1 })
+    await win.locator('[data-print-guides]').waitFor()
+    await noToasts()
+    await win.waitForTimeout(900)
+    await shot(win, 'print-guides')
+    await win.keyboard.press('Escape')
+    await win.waitForTimeout(300)
+
+    // Google video: the Create picker's Video tab (Gemini Omni and its prices).
+    await win.locator('[data-composer] [data-model-picker="image+video"]').click()
+    await win.getByRole('tab', { name: 'Video' }).click()
+    await win.waitForTimeout(500)
+    await shot(win, 'video-picker', { keepMouse: true })
+    await win.keyboard.press('Escape')
+
+    // A file card waiting for Send, as a close-up: the fake server's scripted
+    // call (a test-only line in the message) asks to read Art/notes.md.
+    await go(win, 'home')
+    await win
+      .getByRole('textbox', { name: 'Message' })
+      .fill(
+        'Which card ideas are in my notes?\nfcall@0 read_file {"folder":"Art","path":"notes.md","from":null}'
+      )
+    await win.keyboard.press('Control+Enter')
+    const fileCard = win.locator('[data-file-card]').first()
+    await fileCard.waitFor({ timeout: 30_000 })
+    // The whole tool row (its title is above the card's own body).
+    const fileRow = win.locator('[data-tool-card]', { has: fileCard }).last()
+    await fileRow.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await noToasts()
+    await win.waitForTimeout(900)
+    await shot(win, 'file-card', { around: fileRow })
+    await fileCard.getByRole('button', { name: 'Cancel' }).click()
   } finally {
     failures.push(...problems)
     await close()
