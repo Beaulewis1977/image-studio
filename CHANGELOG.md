@@ -1516,7 +1516,7 @@ Small fixes after 1.8.0. No new dependencies, hosts or settings.
 
 One image per row of a CSV, all the same style and size, made with OpenAI's
 Batch API (half price, finished within 24 hours): about 100,000 recipe images
-for the Recipe Slot app, a chunk at a time. Checked on 2026-12-04 against
+for a recipe web app, a chunk at a time. Checked on 2026-12-04 against
 OpenAI's Batch guide, the Batches and Files references, the image generation
 guide and the Images references, the pricing page, the content provenance
 guide and the API credits page (details in `docs/batch-spreadsheet.md`). This
@@ -1672,7 +1672,7 @@ reverses the old "no batch runs" line on purpose.
   count on credit a batch may have used.
 - WebP copies run ffmpeg once per image: slow for very large jobs (Google's
   cwebp on `masters\` works as well).
-- Whether your ChatGPT Pro API credit covers batch isn't stated (it covers
+- Whether a ChatGPT plan's API credit covers batch isn't stated (it covers
   "paid API Platform usage", and only Codex is excluded); the Billing page
   counts batch spend against it.
 
@@ -2941,7 +2941,7 @@ easier to use, with a new README.
   provider and per kind (chat, image, video), and the projects and chats that
   spent most. An amber dot on Billing when a budget passes its last warning
   level or the credit won't last.
-- **Monthly API credit** (Settings → Billing & budget): amount (Pro: $100),
+- **Monthly API credit** (Settings → Billing & budget): amount,
   renewal day (a short month renews on its last day), the balance now (the
   prorated first period), "I have paid credits or auto-recharge", and what it
   covers (all API usage in the linked organization by default). Never rolls

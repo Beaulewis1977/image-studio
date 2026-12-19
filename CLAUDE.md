@@ -10,6 +10,10 @@ Billing goes through my **API keys**: OpenAI first, Gemini from Phase 9a, custom
 
 Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11** · Owner: Beau Lewis
 
+Agents: [AGENTS.md](AGENTS.md) (imported below) has the PR, CI and test rules and the checklists. The owner's personal details (local paths, plans and credits, other apps) are in `CLAUDE.local.md` on the owner's PC: git-ignored, never committed; read it when it exists.
+
+@AGENTS.md
+
 ---
 
 ## Hard rules
@@ -82,7 +86,7 @@ Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11
 
 ## Reuse from my Claude Session Dashboard (read-only reference)
 
-My other app, built with the same stack and rules, is at **`C:\Users\kngpnn\claude-session-daschboard`** (note the spelling). Its repo is https://github.com/Beaulewis1977/claude-session-dashboard (MIT, same author).
+My other app, built with the same stack and rules: https://github.com/Beaulewis1977/claude-session-dashboard (public, MIT, same author). Its local checkout's path on my PC ("that folder" below) is in `CLAUDE.local.md`.
 
 - **Read it, never change it.**
   - Don't edit, commit, build or run anything in that folder.
@@ -295,7 +299,7 @@ Make it feel like generating images in ChatGPT.
   - Show remaining credit, spend this period, burn rate and "lasts until renewal?".
   - Optionally, with an **OpenAI Admin API key**, pull actual spend from the official Costs API (read-only) for accuracy, plus a "Match my balance" correction from the Billing page.
   - There's no official API for the remaining balance, so don't scrape the website.
-- **Gemini (Phase 9a):** use a paid-tier key only (on the free tier Google uses prompts and images to improve its products). My Google AI Pro plan includes a **$10/month** Google Developer Program credit claimed in AI Studio; each monthly grant lasts 12 months, so unused credit carries over. There's no API for the balance (AI Studio's Billing page only), so I enter it like the OpenAI credit. Past the credit, Gemini spend is **"billed to card"** (my Prepay balance). Checked 2026-11-24: aistudio.google.com/docs/google-ai-plans and /docs/billing.
+- **Gemini (Phase 9a):** use a paid-tier key only (on the free tier Google uses prompts and images to improve its products). Google AI Pro includes a **$10/month** Google Developer Program credit claimed in AI Studio; each monthly grant lasts 12 months, so unused credit carries over. There's no API for the balance (AI Studio's Billing page only), so I enter it like the OpenAI credit. Past the credit, Gemini spend is **"billed to card"** (my Prepay balance). Checked 2026-11-24: aistudio.google.com/docs/google-ai-plans and /docs/billing.
 - **Custom endpoints (Phase 10a), later Atlas Cloud:** check how each one bills (prepaid credits, card). Where I've prepaid, I can enter the balance in Settings like the OpenAI credit; otherwise it's **"billed to card"**. Use a provider's official balance or usage API if it has one (read-only), never scrape websites.
 - **Batch budget (Phase 15):** its own monthly budget (calendar month, $25, always on and always a hard stop: only the amount changes) for batch spending, on top of the OpenAI and overall budgets (it counts toward both). It isn't counted or blocked by the daily cap. A chunk can't be sent over any hard stop (no override); the estimate says which budget blocks it (batch, OpenAI or overall).
 - **Budget guard:**
@@ -487,7 +491,7 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
     - ✅ **14b (1.6.0) prompt helper, reference roles, presets with images and skills**, `feat/phase-14b-prompt-helper`: "Write the prompt" in Direct mode (a General-mode message, through the gate); reference use and notes; presets that attach reference images and pin skills; starter presets. Templates moved to 14c (review round 4).
     - ✅ **14c (1.7.0) templates, print sizes, colour to transparent and keep outside the mask**, `feat/phase-14c-keep-and-print`: template presets (a fixed image with a saved mask, moved from 14b); print sizes in in/mm with PPI that set the generation size; Save for print (exact pixels, PPI written in, named after the image into a chosen folder); print guides; the colour-to-transparent recipe; pixel-exact masked edits with a check.
     - No layout, PDF or CMYK in the app: design apps do those. (Batch runs: Phase 15.)
-15. ✅ **Batch from spreadsheet (release 1.8.0, built before 12; approved 2026-12-04; fixes 1.8.1 and 1.8.2)**, `feat/batch-spreadsheet`, design and doc facts in `docs/batch-spreadsheet.md`. About 100,000 recipe images for my Recipe Slot app, one per recipe, all the same style and size, through OpenAI's **Batch API** (half price, done within 24 h). This reverses the old "no batch runs" line on purpose.
+15. ✅ **Batch from spreadsheet (release 1.8.0, built before 12; approved 2026-12-04; fixes 1.8.1 and 1.8.2)**, `feat/batch-spreadsheet`, design and doc facts in `docs/batch-spreadsheet.md`. About 100,000 recipe images for a recipe web app, one per recipe, all the same style and size, through OpenAI's **Batch API** (half price, done within 24 h). This reverses the old "no batch runs" line on purpose.
     - Its own **Batch page** and **Settings → Batch** (a main folder); nothing goes into the chat list or the gallery, and nothing on the phone.
     - A **job** has a name and its own subfolder inside the main folder (never an existing one), with `masters\`, `results.csv`, `check-report.csv`, `replaced\<date>\`, and `web\` only if WebP is on. It holds its imported CSV (UTF-8; recipe_id, title, visual_description, ingredient_names, columns mappable), a style preset (A: its text; B: plus 1–2 reference images, its own commit), a prompt template, the model (`gpt-image-2.5-sunburst-2026-09-08` by default, Flare selectable; 2.6 isn't supported in batch) and the quality (Low or Medium). Style, template, model and quality are fixed after the first chunk.
     - Bad IDs (empty, duplicate ignoring case, not safe as a file name) refuse the import. A recipe whose prompt changed since its image is flagged and redone only with "Redo selected".
@@ -507,5 +511,5 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
 **Later (not scheduled):**
 - **Genie** (Google's real-time interactive worlds, Genie 4 on the Interactions API). Research it (models, prices, terms, how a world is streamed and saved) and plan it as its own phase when I ask.
 - Local chat models as custom endpoints; a Claude custom-endpoint test.
-- Local ComfyUI images through my Local AI Manager; local edits and video as their own phases.
+- Local ComfyUI images through my own local model manager app; local edits and video as their own phases.
 - Upscale as a standalone PC-only button.

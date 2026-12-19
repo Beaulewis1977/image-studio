@@ -5,7 +5,7 @@ Written 2026-11-19. Re-check every outside fact (formats, APIs, prices) when the
 
 ## Why this exists
 
-Image Studio's main job stays the same: image generation and editing on my OpenAI API key, so it uses my $100/month API credit. Codex-desktop-style agent features are **not** a goal for 1.0.
+Image Studio's main job stays the same: image generation and editing on my OpenAI API key, so it uses my monthly API credit. Codex-desktop-style agent features are **not** a goal for 1.0.
 
 After 1.0 is done and working well, I want to add a library of **add-ons** that I can install with one click:
 
