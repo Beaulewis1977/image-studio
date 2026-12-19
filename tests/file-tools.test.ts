@@ -409,6 +409,23 @@ describe('list_folder', () => {
     expect(JSON.stringify(posts(e.h)[1])).not.toContain('fox-sketch')
   })
 
+  it('the phone never gets a card’s folder id: it stays in the chat on the PC (Codex round 3)', async () => {
+    const e = await setup('phone-id')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft('What is in my folder?\nfcall@0 list_folder {"folder":"Art","path":null}')
+    )
+    const { a, t } = await cardIn(e, s.id, LIST_FOLDER, 'waiting')
+    await e.h.ok(s.id, a.id, t.key)
+    const saved = await e.h.idle(s.id)
+    expect(cards(reply(saved))[0]).toMatchObject({ file: { sent: true, folderId: e.artId } })
+    const phone = JSON.stringify(toPhone(saved, { hide: [] }))
+    expect(phone).toContain('"tool":"list"')
+    expect(phone).not.toContain('folderId')
+    expect(phone).not.toContain(e.artId)
+  })
+
   it('an OK for another card isn’t counted: each read goes only on its own card', async () => {
     const e = await setup('cards')
     const s = e.h.chat.createSession()

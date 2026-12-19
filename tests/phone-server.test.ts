@@ -836,6 +836,29 @@ describe('the scrubber', () => {
       'Couldn’t read (a folder on the PC)'
     )
   })
+
+  it('never sends an approved folder’s id, at any depth, whatever it holds (Codex round 3 of 1.12.0)', async () => {
+    const { toPhone } = await import('../src/main/phone/scrub')
+    const out = toPhone(
+      {
+        id: 'm1',
+        folderId: 42,
+        items: [
+          {
+            type: 'tool',
+            file: { tool: 'read', folder: 'Art', folderId: 'f-123', names: ['a.txt'] }
+          }
+        ]
+      },
+      { hide: [] }
+    )
+    expect(JSON.stringify(out)).not.toContain('folderId')
+    expect(JSON.stringify(out)).not.toContain('f-123')
+    expect(out).toEqual({
+      id: 'm1',
+      items: [{ type: 'tool', file: { tool: 'read', folder: 'Art', names: ['a.txt'] } }]
+    })
+  })
 })
 
 describe('the PC’s phone settings reach a connected phone', () => {
