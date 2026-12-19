@@ -195,6 +195,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
   const info = (tool: FileCardInfo['tool'], p: Prepared): FileCardInfo => ({
     tool,
     folder: p.label,
+    folderId: p.folderId,
     names: p.names,
     ...(p.query !== undefined ? { query: p.query } : {}),
     what: p.what,
@@ -231,16 +232,16 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
    * At Send: still a folder the AI may read, still approved. Off or removed
    * meanwhile: nothing goes (the card and the log say so).
    */
-  const stillAllowed = (p: Prepared): FileAccessError | null => {
+  const stillAllowed = (folderId: string): FileAccessError | null => {
     try {
       if (
         !d
           .folders()
           ?.list()
-          .some((f) => f.id === p.folderId)
+          .some((f) => f.id === folderId)
       )
         throw new FileAccessError('not-approved')
-      explorer().aiAllowed(p.folderId)
+      explorer().aiAllowed(folderId)
       return null
     } catch (err) {
       return err instanceof FileAccessError ? err : new FileAccessError('unreadable')
@@ -267,7 +268,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
       cancelTell: FILE_CANCEL_TELL,
       cancelled: (p: Prepared, ctx: ToolCallCtx, shown: FileCardInfo) =>
         logLine(action, p, ctx, false, shown.to),
-      allowed: (p: Prepared) => stillAllowed(p) === null
+      folderAllowed: (folderId: string) => stillAllowed(folderId) === null
     })
   }
 
@@ -275,7 +276,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
   const send =
     (action: 'list' | 'search' | 'read') =>
     async (p: Prepared, ctx: ToolCallCtx & { file?: FileCardInfo }) => {
-      const problem = stillAllowed(p)
+      const problem = stillAllowed(p.folderId)
       if (problem) {
         explorer().fail(problem, action, p.folderId, p.names, 'ai')
         logLine(action, p, ctx, false, ctx.file?.to)

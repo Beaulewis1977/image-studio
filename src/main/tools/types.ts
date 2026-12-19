@@ -82,11 +82,6 @@ export interface TurnInfo {
    */
   recovered?: boolean
   /**
-   * The chat model's provider keeps this reply's requests (OpenAI with
-   * Resumable replies on: store: true). Said on a file card (Phase 12b).
-   */
-  stored?: boolean
-  /**
    * The skills for this turn (Phase 14a; Chat and General modes): in use (in
    * full in the instructions) and listed (load_skill can read them).
    */
@@ -271,10 +266,11 @@ export interface FileCardSpec<A> {
   /** You chose Cancel (or the reply was stopped): logged; nothing was sent. `info`: the card as it was shown. */
   cancelled(args: A, ctx: ToolCallCtx, info: FileCardInfo): void
   /**
-   * Its folder is still approved, with "The AI may read" on: what it sent may
-   * go again in the reply's later requests (checked before each one).
+   * This folder (by id, from a card you sent: FileCardInfo.folderId) is still
+   * approved, with "The AI may read" on: what was sent from it may go again
+   * in the reply's later requests (checked before each one).
    */
-  allowed(args: A): boolean
+  folderAllowed(folderId: string): boolean
   /** The tools one Cancel turns off for the rest of the reply. */
   group: readonly string[]
   /** What the chat model is told on Cancel. */

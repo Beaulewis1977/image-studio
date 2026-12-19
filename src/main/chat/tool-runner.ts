@@ -356,7 +356,7 @@ export class ToolRunner {
       tool.file = {
         ...fileShown.info,
         to: `${prov?.info.label ?? ref.provider} · ${turn.chatInfo?.label ?? ref.model}`,
-        keeps: keepsWords(ref.provider, prov?.info.kind, !!turn.stored),
+        keeps: keepsWords(ref.provider, prov?.info.kind),
         adds: this.adds(turn, fileShown.adds.chars, fileShown.adds.images)
       }
     }
@@ -751,9 +751,6 @@ export class ToolRunner {
             ...(t.file ? { file: { ...t.file, sent: result.fileSent ?? true } } : {})
           }
         })
-        // What went from your folders: every later request in this reply
-        // carries it, so its folder is checked again before each one.
-        if (fileCard && result.fileSent) (live.fileReads ??= []).push(() => fileCard.allowed(args))
         await h.paid.settle(sid, rt, asstId, job.id, cost, {
           keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
         })

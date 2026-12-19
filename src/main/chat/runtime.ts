@@ -39,13 +39,6 @@ export interface Live {
    * be read (Phase 12b, round 1 of the review): its next request isn't sent.
    */
   endsAfterStep?: 'limits' | 'charged' | 'files'
-  /**
-   * What this reply sent from your folders (Phase 12b): one check per result
-   * you chose to Send, true while its folder is still approved with "The AI
-   * may read" on. Every later request in the reply carries those results, so
-   * each is checked right before it's sent.
-   */
-  fileReads?: (() => boolean)[]
   provider?: Provider
   handle?: JobHandle
   /** Why it's being stopped. */

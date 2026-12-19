@@ -196,7 +196,7 @@ import {
 import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
-import { FILE_TOOLS } from '@shared/file-tools'
+import { FILE_TOOLS, type FileCardInfo } from '@shared/file-tools'
 import { FilePreviews } from '../files/ai-previews'
 import { ClipRunner } from './clips'
 
@@ -1324,11 +1324,6 @@ export class ChatService {
       ...(phone ? { phone: true } : {}),
       ...(helper ? { helper: true } : {}),
       ...(recovered ? { recovered: true } : {}),
-      // Its requests are kept by the provider (OpenAI's store: true while
-      // Resumable replies is on): a file card says so (Phase 12b).
-      ...(this.d.settings().advanced.resumableChats && chatInfo?.known !== false
-        ? { stored: true }
-        : {}),
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
       capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
@@ -2531,6 +2526,10 @@ export class ChatService {
       await this.finishSettled(settled)
       return
     }
+    // It sent something from your files (Phase 12b, round 2 of the review):
+    // a Retry starts fresh from the app's own copy (which never holds file
+    // content): never picked up by its id, never chained by the provider's note.
+    const fromFiles = filesSent(a).length > 0
     // A background reply that may still be at the provider: pick it up instead of paying again.
     const job = this.d.jobs
       .forMessage(a.id)
@@ -2544,7 +2543,7 @@ export class ChatService {
           (j.state === 'running' || j.state === 'unknown' || j.state === 'failed')
       )
       .sort((x, y) => y.createdAt - x.createdAt)[0]
-    if (job && this.canResume(job) && a.charged === 'maybe') {
+    if (job && !fromFiles && this.canResume(job) && a.charged === 'maybe') {
       await this.resumeJob(job)
       return
     }
@@ -2595,6 +2594,8 @@ export class ChatService {
       return
     }
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
+    // No previous_response_id or other provider note for it (see fromFiles).
+    if (fromFiles) rt.log.setState(null)
     // A Retry from the phone runs as the phone's turn (whoever sent the message).
     const refused = await this.startTurn(
       sid,
@@ -2721,9 +2722,17 @@ export class ChatService {
     return null
   }
 
-  /** Every folder this reply sent something from may still be read (Phase 12b). */
-  private filesStillAllowed(live: Live): boolean {
-    return (live.fileReads ?? []).every((ok) => ok())
+  /**
+   * Every folder this reply sent something from may still be read (Phase
+   * 12b): from its saved file cards you chose Send on (round 2 of the
+   * review: never from memory, so a reply picked up after a restart is
+   * checked too). A card without its folder's id, or a folder no file tool
+   * can check, counts as one that may not.
+   */
+  private filesStillAllowed(rt: Runtime, asstId: string): boolean {
+    return filesSent(rt.log.get(asstId)).every(
+      (t) => !!t.file.folderId && !!this.tools.get(t.name)?.fileCard?.folderAllowed(t.file.folderId)
+    )
   }
 
   /** A "Send now" message is waiting to go in at the next step. */
@@ -3064,8 +3073,9 @@ export class ChatService {
       const raw = pe?.info ?? toErrorInfo(err, 'The reply failed')
       // Its requests carried what you sent from your folders (Phase 12b): the
       // provider's own words could quote it, so only the error's kind and
-      // status are kept and shown (the PC, the phone, the log).
-      const info = live.fileReads?.length ? fileSafeError(raw) : raw
+      // status are kept and shown (the PC, the phone, the log). From its
+      // saved file cards (round 2 of the review), after a restart too.
+      const info = filesSent(rt.log.get(asstId)).length ? fileSafeError(raw) : raw
       if (stopped) {
         // Stop it at the provider too, where it can be (a background reply).
         if (live.handle && !live.cancelled && !live.cancelTried && live.provider?.chat?.cancel)
@@ -3740,7 +3750,7 @@ export class ChatService {
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
       // What this reply sent from your folders (Phase 12b) goes in every later
       // request: a folder turned off or removed since, and it ends here.
-      if (round > 0 && !this.filesStillAllowed(live)) live.endsAfterStep ??= 'files'
+      if (round > 0 && !this.filesStillAllowed(rt, asstId)) live.endsAfterStep ??= 'files'
       // The final limits check refused a tool's send (1.8.3), or a paid tool
       // call failed and may have been charged (1.9.2): the reply ends here,
       // between steps (what it already did is kept); a new message is needed.
@@ -3954,7 +3964,7 @@ export class ChatService {
           // What it sent from your folders goes in this request too (Phase
           // 12b): a folder turned off or removed meanwhile (a Next step card
           // waiting for your OK, say), and nothing is sent.
-          if (!this.filesStillAllowed(live)) {
+          if (!this.filesStillAllowed(rt, asstId)) {
             live.endsAfterStep ??= 'files'
             throw new ProviderError(
               appError('bad_request', 'Folder access changed', FILES_CHANGED),
@@ -4130,6 +4140,12 @@ export class ChatService {
           : req.tools,
         // Made to call the edit tool once (the masked edit); free after that.
         toolChoice: undefined,
+        // It carries what you sent from your files (Phase 12b, round 2 of the
+        // review): never a resumable reply (OpenAI's store: false, no
+        // background, no previous_response_id). If the app closes or the
+        // connection drops, it ends "may have been charged" and nothing of
+        // it is continued (Retry starts fresh).
+        ...(filesSent(rt.log.get(asstId)).length ? { resumable: false } : {}),
         context: [
           ...req.context,
           {
@@ -4165,9 +4181,7 @@ export class ChatService {
     // fresh: what was read goes in its reply only, never again with later
     // messages (Gemini's note would carry its function_result text), and the
     // app's copy never holds it (a line says what was read, in its place).
-    const sentFiles = (rt.log.get(asstId)?.items ?? []).some(
-      (i) => i.type === 'tool' && i.file?.sent
-    )
+    const sentFiles = filesSent(rt.log.get(asstId)).length > 0
     if (!sentFiles && (!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
       rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
     else rt.log.setState(null)
@@ -5959,6 +5973,17 @@ function animateGuidance(svg: string, sourceGone = false): string {
         ? 'The SVG the user picked isn’t available any more: finish with what you have so far.'
         : 'There is no SVG to start from: draw one from the user’s description.'
   ].join('\n\n')
+}
+
+/**
+ * What a reply sent from your folders (Phase 12b): its file cards you chose
+ * Send on, as saved with it (round 2 of the review: never from memory, so
+ * after a restart too).
+ */
+export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCardInfo })[] {
+  return (m?.items ?? []).filter(
+    (i): i is ReplyTool & { file: FileCardInfo } => i.type === 'tool' && !!i.file?.sent
+  )
 }
 
 /** The app's own error kinds: anything else a provider's error says is shown as 'unknown'. */

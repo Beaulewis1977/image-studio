@@ -696,6 +696,212 @@ describe('a reply picked up after a restart', () => {
   })
 })
 
+describe('a reply that sent anything from your files is never a resumable reply (round 2 of the review)', () => {
+  const ask = 'Read it\nfcall@0 read_file {"folder":"Art","path":"brief.md","from":null}'
+
+  it('interrupted (its connection drops): it went with store: false and isn’t continued; Retry starts fresh, with no previous_response_id', async () => {
+    const e = await setup('cut-retry')
+    const s = e.h.chat.createSession()
+    // An earlier reply: the chat has OpenAI's note (a stored response to chain on).
+    await e.h.chat.send(s.id, e.h.draft('Hello'))
+    await e.h.idle(s.id)
+    expect(posts(e.h)[0].store).toBe(true)
+    await e.h.chat.send(s.id, e.h.draft(ask))
+    const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+    // Resumable replies is on (the default): the card says it isn't stored.
+    expect(t.file!.keeps).toMatch(/doesn’t store it for later/)
+    // The next request, which carries the file, is cut mid-stream.
+    e.h.key.value = 'sk-fake-drop_mid-chattestchat01'
+    await e.h.ok(s.id, a.id, t.key)
+    const cut = reply(await e.h.idle(s.id))
+    e.h.key.value = 'sk-fake-ok-chattestchattest01'
+    const carried = posts(e.h).at(-1)!
+    expect(JSON.stringify(carried)).toContain('fox at dawn')
+    expect(carried.store).toBe(false)
+    expect(carried.background).toBeUndefined()
+    expect(carried.previous_response_id).toBeUndefined()
+    // Not picked up by an id: it ends, and may have been charged.
+    expect(cut.status).not.toBe('done')
+    expect(cut.charged).toBe('maybe')
+    expect(cards(cut)[0]).toMatchObject({ status: 'done', file: { sent: true } })
+    const before = posts(e.h).length
+    await e.h.chat.retry(s.id, cut.id)
+    if (await e.h.cardOf(s.id, cut.id)) await e.h.okRetry(s.id, cut.id)
+    // A new reply: it asks to read again, from the app's own copy, unchained.
+    const again = await cardIn(e, s.id, READ_FILE, 'waiting')
+    expect(again.a.id).not.toBe(cut.id)
+    const fresh = posts(e.h).slice(before)
+    expect(fresh).toHaveLength(1)
+    expect(fresh[0].previous_response_id).toBeUndefined()
+    expect(JSON.stringify(fresh[0])).not.toContain('fox at dawn')
+    await e.h.chat.confirm(s.id, again.a.id, again.t.key, false)
+    await e.h.idle(s.id)
+  })
+
+  it('the app closes while its request runs: at the next start it’s interrupted (may have been charged), and nothing of it is continued', async () => {
+    const e = await setup('cut-restart')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(ask))
+    const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
+    // The next request, which carries the file, waits after its first text.
+    e.h.fake.responses.holdAt = 'text'
+    await e.h.ok(s.id, a.id, t.key)
+    await until(
+      'the request with the file to stream',
+      async () =>
+        posts(e.h).length === 2 && reply(await e.h.messages(s.id)).text.length > a.text.length,
+      chatChanged(e.h.chat, s.id)
+    )
+    const carried = posts(e.h).at(-1)!
+    expect(JSON.stringify(carried)).toContain('fox at dawn')
+    expect(carried.store).toBe(false)
+    expect(carried.background).toBeUndefined()
+    const sent = posts(e.h).length
+    await e.h.restart({ kill: true })
+    e.h.fake.responses.holdAt = null
+    await e.h.chat.recover()
+    const done = reply(await e.h.idle(s.id))
+    expect(done.status).toBe('interrupted')
+    expect(done.charged).toBe('maybe')
+    expect(posts(e.h)).toHaveLength(sent)
+  })
+
+  /**
+   * A reply on disk whose file card you sent (from Art), with a background
+   * request under way at the fake that the next start picks up by its id
+   * (the rules hold however a reply goes on; such a request is never sent
+   * now). `fail`: the request fails there with an error quoting `fail`.
+   */
+  async function pickedUp(e: Env, sid: string, text: string, fail?: string): Promise<void> {
+    const res = await fetch(`${e.h.fake.base}/responses`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${e.h.key.value}`,
+        'Content-Type': 'application/json',
+        ...(fail ? { 'x-fake-scenario': 'fail_stream' } : {})
+      },
+      body: JSON.stringify({
+        model: 'gpt-6.2-sol',
+        input: text,
+        background: true,
+        store: true,
+        tools: [{ type: 'function', name: LIST_FOLDER, parameters: {} }]
+      })
+    })
+    const resp = (await res.json()) as { id: string }
+    if (fail) {
+      const r = e.h.fake.responses.stored.get(resp.id)!
+      const quote = (x: Json): void => {
+        x.error = { code: 'server_error', message: `Bad input near “${fail}”.` }
+      }
+      quote(r.final)
+      for (const ev of r.events) if (ev.type === 'response.failed') quote(ev.response as Json)
+    }
+    const t = Date.now()
+    await mkdir(join(e.h.dataDir, 'db', 'messages'), { recursive: true })
+    const user: Message = {
+      id: 'u1',
+      sessionId: sid,
+      role: 'user',
+      createdAt: t,
+      updatedAt: t,
+      status: 'done',
+      text,
+      send: e.h.draft(text) as never
+    }
+    const card: ReplyTool = {
+      type: 'tool',
+      key: 'c0',
+      at: t,
+      name: READ_FILE,
+      status: 'done',
+      file: {
+        tool: 'read',
+        folder: 'Art',
+        folderId: e.artId,
+        names: ['brief.md'],
+        what: 'text',
+        sha256: sha('sent'),
+        sent: true
+      }
+    }
+    const asst: Message = {
+      id: 'a1',
+      sessionId: sid,
+      role: 'assistant',
+      createdAt: t + 1,
+      updatedAt: t + 1,
+      status: 'streaming',
+      text: '',
+      replyTo: 'u1',
+      items: [card],
+      step: 1,
+      jobId: 'j1'
+    }
+    await writeFile(
+      messagesPath(e.h.dataDir, sid),
+      [user, asst].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await writeFile(
+      join(e.h.dataDir, 'db', 'jobs.ndjson'),
+      JSON.stringify({
+        t: 'job',
+        j: {
+          id: 'j1',
+          sessionId: sid,
+          messageId: 'a1',
+          op: 'chat',
+          provider: 'openai',
+          model: 'gpt-6.2-sol',
+          state: 'running',
+          step: 1,
+          handle: { provider: 'openai', op: 'chat', id: resp.id, cursor: '0', data: {} },
+          createdAt: t,
+          updatedAt: t
+        }
+      }) + '\n'
+    )
+  }
+
+  /** The picked-up reply, once it has ended. */
+  async function ended(e: Env, sid: string): Promise<Message> {
+    await until(
+      'the picked-up reply to end',
+      async () => reply(await e.h.messages(sid)).status !== 'streaming',
+      chatChanged(e.h.chat, sid)
+    )
+    return reply(await e.h.idle(sid))
+  }
+
+  it('its folder switched off before the reply goes on (picked up after a restart): its next request isn’t sent, from its saved cards', async () => {
+    const e = await setup('off-picked-up')
+    const s = e.h.chat.createSession()
+    await pickedUp(e, s.id, 'More\nfcall@0 list_folder {"folder":"Art","path":null}')
+    // Art (what it sent was from there) off; Notes on, so the chat still
+    // uses the app's tools and the reply has a next step to send.
+    await e.store.setAi(e.artId, false)
+    await e.store.setAi(e.notesId, true)
+    const before = posts(e.h).length
+    await e.h.restart()
+    await e.h.chat.recover()
+    const done = await ended(e, s.id)
+    expect(done.notices).toContain(FILES_CHANGED)
+    expect(posts(e.h)).toHaveLength(before)
+  })
+
+  it('its provider’s error (picked up after a restart) keeps none of its words, from its saved cards', async () => {
+    const e = await setup('err-picked-up')
+    const s = e.h.chat.createSession()
+    await pickedUp(e, s.id, 'More', 'FILE-TEXT-QUOTED-7')
+    await e.h.restart()
+    await e.h.chat.recover()
+    const done = await ended(e, s.id)
+    expect(done.status).toBe('failed')
+    expect(done.error).toMatchObject({ title: 'The request failed' })
+    expect(JSON.stringify(await e.h.messages(s.id))).not.toContain('FILE-TEXT-QUOTED-7')
+  })
+})
+
 describe('search_files', () => {
   it('names below the folder, never through a link or a key; Send sends exactly what the card showed', async () => {
     const e = await setup('search')

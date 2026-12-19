@@ -49,7 +49,7 @@ async function seed(page: Page, phone = false): Promise<void> {
         sha256: sha,
         to: 'OpenAI · GPT-6 Luna',
         keeps:
-          'OpenAI keeps it at least 30 days: with Resumable replies on, the app stores each reply at OpenAI (to resume it and to continue the chat with previous_response_id).',
+          'OpenAI doesn’t store it for later (a request with anything from your files goes with store: false), but its abuse-monitoring logs may keep it up to 30 days.',
         adds: { tokens: 48, usd: 0.0000048 }
       }
       g.stub.filePreviews = {
@@ -171,7 +171,7 @@ describe('the file card', () => {
       expect(await read.locator('[data-file-preview="text"]').textContent()).toBe(TEXT)
       const words = await read.textContent()
       expect(words).toContain('Goes to OpenAI · GPT-6 Luna, in this reply only.')
-      expect(words).toContain('OpenAI keeps it at least 30 days')
+      expect(words).toContain('OpenAI doesn’t store it for later')
       expect(words).toContain('adds about 48 tokens to the next request')
       expect(words).toContain('Waiting for you')
       // The image's card: its line and the picture, as they'd go.

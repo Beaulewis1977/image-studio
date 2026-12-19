@@ -55,6 +55,12 @@ export interface FileCardInfo {
   tool: 'list' | 'search' | 'read'
   /** The folder's name as the chat model knows it. */
   folder: string
+  /**
+   * The approved folder's id (the app's own, never a path): what was sent
+   * from it is checked against it before each later request of its reply,
+   * however the reply goes on (round 2 of the review).
+   */
+  folderId?: string
   /** The names below it ([] for the folder itself). */
   names: string[]
   /** A search's words. */
@@ -179,21 +185,20 @@ export function entryLine(
 //   Application State retention period by default, or when the store
 //   parameter is set to true", and abuse-monitoring logs 30 days for
 //   /v1/responses (https://developers.openai.com/api/docs/guides/your-data).
-//   The app sends store: true while Settings → Advanced → Resumable replies
-//   is on (the default; it chains replies with previous_response_id), and
-//   store: false otherwise.
+//   A request that carries what you sent from your files always goes with
+//   store: false, never as a resumable reply, whatever Settings → Advanced →
+//   Resumable replies says (round 2 of the review), so only the abuse logs
+//   apply to it.
 // - Google: the app sends store: false (nothing kept for later turns); on the
 //   paid tier Google's abuse-monitoring logs keep prompts and responses 55
 //   days (https://aistudio.google.com/docs/interactions-overview, data
 //   retention; CLAUDE.md Phase 9b).
 // - A custom endpoint: its own terms.
 
-/** How long the provider keeps what's sent, in plain words (`stored`: this reply's requests are stored). */
-export function keepsWords(provider: string, kind: string | undefined, stored: boolean): string {
+/** How long the provider keeps what's sent, in plain words. */
+export function keepsWords(provider: string, kind: string | undefined): string {
   if (provider === 'openai')
-    return stored
-      ? 'OpenAI keeps it at least 30 days: with Resumable replies on, the app stores each reply at OpenAI (to resume it and to continue the chat with previous_response_id).'
-      : 'OpenAI doesn’t store it for later (Resumable replies is off for this reply), but its abuse-monitoring logs may keep it up to 30 days.'
+    return 'OpenAI doesn’t store it for later (a request with anything from your files goes with store: false), but its abuse-monitoring logs may keep it up to 30 days.'
   if (provider === 'google')
     return 'Google doesn’t store it for later (the app sends store: false), but on the paid tier its abuse-monitoring logs keep prompts and responses 55 days.'
   if (kind === 'custom') return 'How long it’s kept depends on this endpoint (see its terms).'
