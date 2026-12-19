@@ -84,6 +84,12 @@ export interface FileCardInfo {
   adds?: { tokens: number; usd: number | null }
   /** You chose: true, Send; false, Cancel (absent while it waits, or if it never got that far). */
   sent?: boolean
+  /**
+   * You chose Cancel on this card (PC or phone), not a Stop or a limit: the
+   * app's own copy of the chat says so in later messages' context (names
+   * only, never content; the real-data check of 1.12.0).
+   */
+  cancelled?: boolean
 }
 
 /** The content a file card shows: exactly what goes (PC only, memory only). */

@@ -1378,18 +1378,46 @@ describe('what was read goes in its reply only', () => {
     expect(next).toContain('not kept in the chat (read again if you need it): Art/brief.md')
   })
 
-  it('a read you cancelled leaves no line (nothing from it went)', async () => {
+  it('a read you cancelled: the next message’s context says you cancelled it (names only), never its content (real-data check of 1.12.0)', async () => {
     const e = await setup('kept-cancel')
     const s = e.h.chat.createSession()
     await e.h.chat.send(s.id, e.h.draft(ask))
     const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
     await e.h.chat.confirm(s.id, a.id, t.key, false)
-    await e.h.idle(s.id)
+    const done = reply(await e.h.idle(s.id))
+    expect(cards(done)[0].file).toMatchObject({ sent: false, cancelled: true })
     await e.h.chat.send(s.id, e.h.draft('thanks'))
     await e.h.idle(s.id)
-    expect(JSON.stringify(posts(e.h).at(-1))).not.toMatch(
-      /fox at dawn|Read from the user’s folders/
+    const next = JSON.stringify(posts(e.h).at(-1))
+    expect(next).toContain('[File read cancelled by the user: Art/brief.md; nothing was sent]')
+    expect(next).not.toMatch(/fox at dawn|Read from the user’s folders/)
+  })
+
+  it('a listing you cancelled says so too; a read stopped with the reply (Stop) isn’t called cancelled by you', async () => {
+    const e = await setup('kept-cancel-list')
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft('What is in it?\nfcall@0 list_folder {"folder":"Art","path":"Cards"}')
     )
+    const list = await cardIn(e, s.id, LIST_FOLDER, 'waiting')
+    await e.h.chat.confirm(s.id, list.a.id, list.t.key, false)
+    await e.h.idle(s.id)
+    await e.h.chat.send(s.id, e.h.draft(ask))
+    const read = await cardIn(e, s.id, READ_FILE, 'waiting')
+    await e.h.chat.stop(s.id)
+    const stopped = reply(await e.h.idle(s.id))
+    expect(cards(stopped)[0].file).toMatchObject({ sent: false })
+    expect(cards(stopped)[0].file!.cancelled).toBeUndefined()
+    expect(read.t.status).toBe('waiting')
+    await e.h.chat.send(s.id, e.h.draft('thanks'))
+    await e.h.idle(s.id)
+    const next = JSON.stringify(posts(e.h).at(-1))
+    expect(next).toContain(
+      '[Folder listing cancelled by the user: Art/Cards (listing); nothing was sent]'
+    )
+    expect(next).not.toContain('File read cancelled by the user')
+    expect(next).not.toMatch(/fox card|fox at dawn/)
   })
 })
 

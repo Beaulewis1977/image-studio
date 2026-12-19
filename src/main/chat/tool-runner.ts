@@ -427,6 +427,9 @@ export class ToolRunner {
           }
           if (!ok) {
             notSent()
+            // You chose Cancel (not a Stop): the next message's context says so.
+            if (tool.file && !live.abort.signal.aborted)
+              tool.file = { ...tool.file, cancelled: true }
             h.patchItem(sid, rt, asstId, call.id, (i) => ({
               ...(i as ReplyTool),
               status: live.abort.signal.aborted ? 'cancelled' : 'refused',
