@@ -3,6 +3,55 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## Unreleased: ready to go public (docs only)
+
+The repository gets a license, a security policy, a privacy note and a fresh
+README, ready to be made public. The app itself doesn't change (no new
+version).
+
+### Added
+
+- `LICENSE`: MIT (package.json says so too).
+- `SECURITY.md`: how to report a problem privately, what counts, how keys
+  and data are handled, and the known limits.
+- `PRIVACY.md`: every host the app talks to and what goes there; what
+  OpenAI and Google keep (quoted from their pages, checked 2026-12-19, with
+  links); what stays on your PC and in backups.
+
+### Changed
+
+- README: a full refresh through 1.12.0. Getting started (install, adding
+  keys, what each provider costs and where to check, every price, plan and
+  credit with its link and date; trying it without a key), the AI's file
+  tools, the safety model in plain words, Contributing ("bug reports
+  welcome; pull requests only after an issue") and the license, with fresh
+  screenshots: new ones of the Files page, File access, a file card, custom
+  endpoints, the Model manager, the Create picker's Video tab, the Batch page
+  and print guides.
+- `npm run screenshots` runs the app and the phone's browser at UTC and
+  refuses a shot that would show this PC's time zone (Billing's settings
+  name it); it takes the new shots (the file card as a close-up), and uses
+  another local port for the phone shots when the installed app's phone
+  access holds the usual one.
+- THIRD_PARTY_NOTICES names five more files adapted from Claude Session
+  Dashboard (each already said so in its header).
+- The owner's personal details (a local path, plans and credits, other
+  apps) moved out of CLAUDE.md, this file and docs/ into a git-ignored
+  local notes file; CLAUDE.md now imports AGENTS.md, and AGENTS.md points
+  agents to the local notes when they exist.
+
+### Known limits
+
+- Git history, older releases and pull requests still hold what was moved
+  (history isn't rewritten).
+- Found while checking the docs: Google's pages (checked 2026-12-19) give no
+  number of days for the abuse-monitoring logs of paid-tier requests (its
+  terms say "for a limited period of time"). The 55 days in the app's file
+  card and in Settings → Video & animation (and in CLAUDE.md and the notes
+  of 1.2.0 and 1.12.0) is how long Google keeps stored interactions, which the app never
+  uses (it sends store: false). The app's wording isn't changed here (that's
+  a code change); PRIVACY.md has the current wording.
+
 ## 1.12.0: The AI can read your folders (when you say so)
 
 Phase 12b: a chat model may list, search and read the folders you approved
