@@ -24,10 +24,10 @@ own request to its provider.
   (every type Attach a file takes, up to 1 MB) in pieces of 50,000
   characters, and, for an OpenAI or Gemini chat model that takes them, a
   PNG, JPEG or WebP image (up to 15 MB and 40 MP, always without its
-  location data), whole. Never a PDF. Never for a message sent from the
-  phone, in Direct mode, "Write the prompt", Animate SVG or a reply picked
-  up after a restart. A custom endpoint's tool results are text only (no
-  images there).
+  location data), whole. Never a PDF (by its bytes too, whatever its
+  name). Never for a message sent from the phone, in Direct mode, "Write
+  the prompt", Animate SVG or a reply picked up after a restart. A custom
+  endpoint's tool results are text only (no images there).
 - **The file card**: every call reads once and shows exactly what would be
   sent (the text with its data markers, the image as it would go), where
   it goes ("OpenAI · GPT-6 Luna"), how long that provider
@@ -58,6 +58,16 @@ own request to its provider.
   checks its folder again right before it's sent: turned off or removed
   meanwhile (say, while a Next step card waits), nothing more is sent and
   the reply ends ("Folder access changed: nothing more was sent").
+- A request that carries anything you sent from your files is never a
+  resumable reply: OpenAI gets it with store: false (no background, no
+  previous_response_id), whatever Settings → Advanced → Resumable replies
+  says. If the app closes or the connection drops while it runs, it ends
+  "may have been charged" and nothing of it is continued; Retry starts
+  fresh from the app's own copy (never picked up by its id, never chained).
+- Whether a reply sent anything from your files is read from its saved
+  file cards (each with its folder's id), never from memory, so the folder
+  check, the error rule below and the reply-only rule hold after a restart
+  too.
 - A refusal tells the chat model only "Not available.", whatever the reason
   (a name in another letter case, a link, a key, too large, gone…): the
   reason is on the card and in the log.
@@ -72,8 +82,11 @@ own request to its provider.
 - Never an online-only file (reading it would download it before your OK),
   and never a folder in OneDrive: a small online-only file there can't be
   told apart, so "The AI may read" can't be turned on for one (in OneDrive's
-  folders, or with a folder named like OneDrive's own on its path; one that
-  was on is turned off at start, and its note says why).
+  folders or holding one, or with a folder named like OneDrive's own on its
+  path; one that was on is turned off at start, and its note says why). The
+  AI's list, search and read also refuse any path with a folder whose name
+  starts with "OneDrive" (any letter case) below an approved folder, and
+  its search never goes into one.
 - An OK counts only for its card (1.10.2): a file card's own id, never one
   OK'd for another card; the phone can never Send one, whatever Settings
   say.
@@ -92,14 +105,12 @@ own request to its provider.
 ### Known limits
 
 - How long a provider keeps what you send (from its docs, checked
-  2026-12-18; the app doesn't change how requests are stored): **OpenAI**
-  keeps it at least 30 days while Settings → Advanced → Resumable replies is
-  on (the app stores each reply there to resume it and to continue the chat
-  with previous_response_id); with it off, its abuse-monitoring logs may
-  keep it up to 30 days. **Google** isn't asked to store it (store: false),
-  but on the paid tier its abuse-monitoring logs keep prompts and responses
-  55 days. A **custom endpoint**: it depends on that endpoint (its terms).
-  What you send can't be taken back.
+  2026-12-18): **OpenAI** isn't asked to store it (a request with anything
+  from your files always goes with store: false), but its abuse-monitoring
+  logs may keep it up to 30 days. **Google** isn't asked to store it
+  (store: false), but on the paid tier its abuse-monitoring logs keep
+  prompts and responses 55 days. A **custom endpoint**: it depends on that
+  endpoint (its terms). What you send can't be taken back.
 - "Sent" on a card (and in the log and What was sent) means you chose Send:
   if the reply ends before its next request (Stop, the daily cap, a limit
   that changed, quitting), nothing from it left the PC, but it still says
@@ -122,6 +133,12 @@ own request to its provider.
   restart (its content isn't kept): the reply is interrupted and Retry asks
   again. A reply picked up after a restart offers no file tools (a Cancel
   given before it isn't known any more).
+- A reply isn't resumable once it has sent anything from your files: if the
+  app closes or the connection drops during one of its later requests, that
+  request can't be picked up or read back. The reply ends (interrupted, or
+  failed with the network error), "may have been charged", and Retry sends
+  it again from the start (asking first); the file is read again only with
+  a new card.
 - The composer's estimate can't know what the AI will read; the step that
   carries it is gated (a Next step card when the gate asks).
 - The AI can't read PDFs (its card can't show a PDF's pages, so you
@@ -131,6 +148,11 @@ own request to its provider.
   small online-only file there may look like one on the disk, and reading
   it would make that app download it. Only OneDrive's folders are known to
   the app; keep "The AI may read" off for a folder another cloud app syncs.
+- OneDrive is known by its environment variables and its folders' names
+  only: a folder holding OneDrive's (your user folder, say) can't get "The
+  AI may read", and a folder named "OneDrive…" below an approved one is
+  never read by the AI, even if OneDrive doesn't sync it. Your own Files
+  page is unchanged.
 - While the file tools are offered, OpenAI's images come without partial
   previews (the app's image tools make them).
 - A refusal tells the chat model only "Not available.", so it may ask for
