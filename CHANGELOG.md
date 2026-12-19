@@ -93,7 +93,10 @@ own request to its provider.
 - What was read goes in its reply only: after a reply that sent anything
   from your files, the next message starts fresh from the app's own copy
   (which never holds file content), and a line says what was read so the
-  chat model can ask again. An image or video call in the same step as a
+  chat model can ask again. A request you cancelled gets a line too ("File
+  read cancelled by the user: <folder>/<name>; nothing was sent", the names
+  its card showed), so a later answer knows it was you who stopped it. An
+  image or video call in the same step as a
   read (a file tool, or load_skill) waits for the next step (free, nothing
   sent). While the file tools are offered, the chat's images go through the
   app's image tools (as with "Use the app's image tools"), never OpenAI's
