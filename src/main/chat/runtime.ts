@@ -34,9 +34,11 @@ export interface Live {
    * The reply ends after this step, and no other tool call in it runs (a new
    * message is needed): 'limits', the final limits check refused a send in it
    * (1.8.3; a new message needs a new OK); 'charged', a paid tool call in it
-   * failed after it may have been charged (1.9.2), so it isn't asked for again.
+   * failed after it may have been charged (1.9.2), so it isn't asked for again;
+   * 'files', a folder something in it was read from (and sent) may no longer
+   * be read (Phase 12b, round 1 of the review): its next request isn't sent.
    */
-  endsAfterStep?: 'limits' | 'charged'
+  endsAfterStep?: 'limits' | 'charged' | 'files'
   provider?: Provider
   handle?: JobHandle
   /** Why it's being stopped. */

@@ -1,7 +1,8 @@
 // Settings → File access (Phase 12a): the folders you approved (Add folder…
 // with the Windows folder picker; Remove asks first and has no Undo: adding
 // a folder again uses the picker) and the access log. Never reset by
-// Settings (not settings at all), never on the phone.
+// Settings (not settings at all), never on the phone. Phase 12b: each folder's
+// "The AI may read" switch (off until you turn it on).
 
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -55,6 +56,25 @@ export function ApprovedFolders() {
     await approveFolderFlow()
     setBusy(false)
   }
+  /** The folder whose AI switch is being saved. */
+  const [switching, setSwitching] = useState<string | null>(null)
+  const setAi = async (f: FolderInfo, on: boolean): Promise<void> => {
+    setSwitching(f.id)
+    try {
+      const r = await api.setFolderAi(f.id, on)
+      if (!r.ok) toast.error('Couldn’t change it', { description: r.error })
+      else if (!r.saved)
+        toast.error('Couldn’t save: it may come back on after a restart', {
+          description: `The AI can’t read ${f.name} now, and the app keeps trying to save that.`,
+          duration: 15_000
+        })
+    } catch (e) {
+      toast.error('Couldn’t change it', { description: errorMessage(e) })
+    } finally {
+      setSwitching(null)
+      await refreshFolders()
+    }
+  }
   const remove = async (f: FolderInfo): Promise<void> => {
     try {
       const r = await api.removeFolder(f.id)
@@ -81,7 +101,7 @@ export function ApprovedFolders() {
     <Row
       stack
       label="Approved folders"
-      hint="Read-only: the app never writes, renames, moves or deletes anything in them, and never opens a file in another program. Links, junctions and shortcuts inside are listed but never followed; key and credential files are never shown or read."
+      hint="Read-only: the app never writes, renames, moves or deletes anything in them, and never opens a file in another program. Links, junctions and shortcuts inside are listed but never followed; key and credential files are never shown or read. The AI may read: chat models can ask to list, search and read that folder (its name is in the chat’s instructions); each time you see exactly what would be sent, on the PC, and choose Send or Cancel."
     >
       <div className="max-w-[620px] space-y-2">
         {folders === null ? (
@@ -114,6 +134,24 @@ export function ApprovedFolders() {
                   </div>
                   {f.problem && (
                     <div className="mt-0.5 text-2xs leading-relaxed text-warning">{f.problem}</div>
+                  )}
+                  <label className="mt-1.5 flex items-center gap-2 text-xs">
+                    <Switch
+                      checked={f.ai}
+                      disabled={switching === f.id || !!f.aiNote}
+                      onCheckedChange={(on) => void setAi(f, on)}
+                      aria-label={`The AI may read ${f.name}`}
+                      data-ai-switch
+                    />
+                    The AI may read
+                  </label>
+                  {f.aiNote && (
+                    <div
+                      className="mt-0.5 text-2xs leading-relaxed text-muted-foreground"
+                      data-ai-note
+                    >
+                      {f.aiNote}
+                    </div>
                   )}
                 </div>
                 <Button
@@ -156,24 +194,25 @@ export function AccessLogView() {
   const folders = useFoldersOnShow()
   const [folderId, setFolderId] = useState('')
   const [refusedOnly, setRefusedOnly] = useState(false)
+  const [aiOnly, setAiOnly] = useState(false)
   const [lines, setLines] = useState<AccessLogEntry[] | null>(null)
   const [turn, setTurn] = useState(0)
   const [asking, setAsking] = useState(false)
   useEffect(() => {
     let live = true
     api
-      .fileAccessLog({ ...(folderId ? { folderId } : {}), refusedOnly, limit: 200 })
+      .fileAccessLog({ ...(folderId ? { folderId } : {}), refusedOnly, aiOnly, limit: 200 })
       .then((l) => live && setLines(l))
       .catch(() => live && setLines([]))
     return () => {
       live = false
     }
-  }, [folderId, refusedOnly, turn])
+  }, [folderId, refusedOnly, aiOnly, turn])
   return (
     <Row
       stack
       label="Access log"
-      hint="Newest first. Never a file’s content. Kept 90 days (at most 10,000 lines), never backed up or sent to the phone."
+      hint="Newest first. Never a file’s content. The AI’s lines (marked AI) say what it listed, searched or read, and whether you chose Send. Kept 90 days (at most 10,000 lines), never backed up or sent to the phone."
     >
       <div className="max-w-[620px] space-y-2">
         <div className="flex flex-wrap items-center gap-3">
@@ -200,6 +239,10 @@ export function AccessLogView() {
               aria-label="Refused only"
             />
             Refused only
+          </label>
+          <label className="flex items-center gap-2 text-xs">
+            <Switch checked={aiOnly} onCheckedChange={setAiOnly} aria-label="The AI only" />
+            The AI only
           </label>
           <Button size="sm" variant="ghost" onClick={() => setTurn((t) => t + 1)}>
             Refresh
@@ -232,6 +275,14 @@ export function AccessLogView() {
                 <span
                   className={cn('min-w-0 break-words', e.action === 'refused' && 'text-warning')}
                 >
+                  {e.by === 'ai' && (
+                    <span
+                      className="mr-1.5 rounded bg-muted px-1 py-px text-2xs font-medium text-foreground"
+                      data-log-ai
+                    >
+                      AI
+                    </span>
+                  )}
                   {logWords(e)}
                 </span>
               </li>

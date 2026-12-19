@@ -241,6 +241,13 @@ describe('settings registry', () => {
       )
     ).toEqual({})
   })
+
+  it('File access says what the AI may do since 1.12.0: only folders with “The AI may read” on, each access asked on the PC', () => {
+    const files = SECTIONS.find((s) => s.id === 'files')!
+    expect(files.description).not.toMatch(/can’t use them yet/)
+    expect(files.description).toMatch(/The AI may read only the folders with “The AI may read” on/)
+    expect(files.description).toMatch(/asks you on the PC first/)
+  })
 })
 
 describe('status dots', () => {
@@ -303,7 +310,8 @@ describe('status dots', () => {
       name,
       path: `D:\\${name}`,
       addedAt: 1,
-      state
+      state,
+      ai: false
     })
     const a = settingsAttention({
       settings: base(),

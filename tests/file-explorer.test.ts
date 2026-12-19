@@ -101,6 +101,8 @@ let root = ''
 let art = ''
 let data = ''
 let folders: ApprovedFolder[] = []
+/** The folders the AI may read (Phase 12b), as the folder store keeps them. */
+let aiIds = new Set<string>()
 let explorer: InstanceType<typeof FileExplorer>
 let accessLog: InstanceType<typeof AccessLog>
 let db: InstanceType<typeof Database>
@@ -152,6 +154,7 @@ beforeEach(async () => {
   removeLocation = true
   fsHook.opened = []
   fsHook.looked = []
+  aiIds = new Set()
   duringAttach = null
   fsHook.online.clear()
   fsHook.holdDir = null
@@ -167,6 +170,15 @@ beforeEach(async () => {
         const folder = folders.find((f) => f.id === id)
         folders = folders.filter((f) => f.id !== id)
         return folder ? { folder, saved: true } : null
+      },
+      aiOn: (id: string) => aiIds.has(id) && folders.some((f) => f.id === id),
+      aiNote: () => undefined,
+      setAi: async (id: string, on: boolean) => {
+        const folder = folders.find((f) => f.id === id)
+        if (!folder) return null
+        if (on) aiIds.add(id)
+        else aiIds.delete(id)
+        return { folder, saved: true }
       }
     } as never,
     log: accessLog,
@@ -188,6 +200,8 @@ afterEach(async () => {
   fsHook.aroundDir = null
   fsHook.beforeLstat = null
   fsHook.afterOpen = null
+  // Lines still being written (a refusal is logged in the background): done before the folder goes.
+  await accessLog.list()
   await db.flush()
   await removeTemp(root)
 })
@@ -230,6 +244,128 @@ describe('removing a folder', () => {
       ['refused', 'remove', 'not-approved', ID],
       ['remove', undefined, undefined, ID]
     ])
+  })
+})
+
+describe('“The AI may read” (Phase 12b)', () => {
+  it('shows on each folder, and each switch is a line in the log (a folder that isn’t approved: refused)', async () => {
+    expect((await explorer.folders()).map((f) => [f.name, f.ai])).toEqual([['Art', false]])
+    expect(await explorer.setAi(ID, true)).toMatchObject({
+      ok: true,
+      saved: true,
+      folder: { ai: true }
+    })
+    expect((await explorer.folders())[0].ai).toBe(true)
+    expect(await explorer.setAi(ID, false)).toMatchObject({ ok: true, folder: { ai: false } })
+    expect(await explorer.setAi('0000000000000000', true)).toMatchObject({
+      ok: false,
+      code: 'not-approved'
+    })
+    const lines = await accessLog.list()
+    expect(lines.map((e) => [e.by, e.action, e.tried, e.folderId])).toEqual([
+      ['you', 'refused', 'switch', '0000000000000000'],
+      ['you', 'ai-off', undefined, ID],
+      ['you', 'ai-on', undefined, ID]
+    ])
+  })
+})
+
+describe('the AI’s read (Phase 12b)', () => {
+  it('only in a folder the AI may read: off, nothing is opened, and the refusal is the AI’s line', async () => {
+    const r = await explorer.readForAi(ID, ['notes.md'], ['text'])
+    expect(r).toMatchObject({ ok: false, code: 'not-for-ai' })
+    expect(fsHook.opened.filter((o) => o.startsWith(art))).toEqual([])
+    expect((await accessLog.list())[0]).toMatchObject({
+      by: 'ai',
+      action: 'refused',
+      tried: 'read',
+      code: 'not-for-ai'
+    })
+    aiIds.add(ID)
+    const ok = await explorer.readForAi(ID, ['notes.md'], ['text'])
+    expect(ok.ok && Buffer.from(ok.bytes).toString('utf8')).toBe('# Card ideas\n- A fox at dawn\n')
+  })
+
+  it('never an online-only file (reading it would download it), a shortcut, or a kind it wasn’t asked for', async () => {
+    aiIds.add(ID)
+    // Online-only: more than 4 KB taking no room on the disk.
+    await writeFile(join(art, 'cloud.txt'), 'x'.repeat(5000))
+    fsHook.online.add(join(art, 'cloud.txt').toLowerCase())
+    for (const [names, code] of [
+      [['cloud.txt'], 'online-only'],
+      [['Old cards.lnk'], 'shortcut'],
+      [['fox.png'], 'ai-kind'],
+      [['brief.pdf'], 'ai-kind']
+    ] as const) {
+      const r = await explorer.readForAi(ID, [...names], ['text'])
+      expect(r, names[0]).toMatchObject({ ok: false, code })
+    }
+    expect(fsHook.opened.filter((o) => o.startsWith(art))).toEqual([])
+  })
+
+  it('never in or into a folder named like OneDrive’s (any letter case): list, search and read refuse it, and search doesn’t go in (round 2 of the review)', async () => {
+    aiIds.add(ID)
+    for (const d of ['OneDrive - Contoso', 'onedrive', 'Cards/OneDriveTemp'])
+      await mkdir(join(art, d), { recursive: true })
+    for (const d of ['OneDrive - Contoso', 'onedrive', 'Cards/OneDriveTemp'])
+      await writeFile(join(art, d, 'fox synced.txt'), 'SYNCED')
+    for (const names of [['OneDrive - Contoso'], ['onedrive'], ['Cards', 'OneDriveTemp']]) {
+      expect(await explorer.list(ID, names, true), names.join('/')).toMatchObject({
+        ok: false,
+        code: 'ai-onedrive'
+      })
+      expect(await explorer.search(ID, names, 'fox', true)).toMatchObject({
+        ok: false,
+        code: 'ai-onedrive'
+      })
+      expect(await explorer.readForAi(ID, [...names, 'fox synced.txt'], ['text'])).toMatchObject({
+        ok: false,
+        code: 'ai-onedrive'
+      })
+    }
+    // A search from the folder finds the rest, never a name inside them.
+    const r = await explorer.search(ID, [], 'fox', true)
+    const hits = r.ok ? r.result.hits.map((x) => x.names.join('/')) : []
+    expect(hits).toContain('fox.png')
+    expect(hits.filter((x) => /synced/.test(x))).toEqual([])
+    // A file named so (not a folder) is read as any other.
+    await writeFile(join(art, 'OneDrive notes.md'), 'Plain')
+    expect(await explorer.readForAi(ID, ['OneDrive notes.md'], ['text'])).toMatchObject({
+      ok: true
+    })
+    expect(fsHook.opened.filter((o) => /synced/.test(o))).toEqual([])
+    expect((await accessLog.list()).filter((l) => l.code === 'ai-onedrive')).toHaveLength(9)
+    // Yours (the Files page) still can.
+    expect(await explorer.list(ID, ['onedrive'])).toMatchObject({ ok: true })
+  })
+
+  it('turned off while the file is looked up: it’s never opened', async () => {
+    aiIds.add(ID)
+    // The guard has found the file; "The AI may read" goes off before it's read.
+    const guard = (explorer as unknown as { d: { guard: InstanceType<typeof FileGuard> } }).d.guard
+    const resolve = guard.resolve.bind(guard)
+    guard.resolve = (async (...args: Parameters<typeof resolve>) => {
+      const r = await resolve(...args)
+      aiIds.delete(ID)
+      return r
+    }) as typeof guard.resolve
+    expect(await explorer.readForAi(ID, ['notes.md'], ['text'])).toMatchObject({
+      ok: false,
+      code: 'not-for-ai'
+    })
+    expect(fsHook.opened.filter((o) => o.startsWith(art))).toEqual([])
+  })
+
+  it('turned off while it reads: what it read is dropped', async () => {
+    aiIds.add(ID)
+    fsHook.afterOpen = () => {
+      fsHook.afterOpen = null
+      aiIds.delete(ID)
+    }
+    expect(await explorer.readForAi(ID, ['notes.md'], ['text'])).toMatchObject({
+      ok: false,
+      code: 'not-for-ai'
+    })
   })
 })
 

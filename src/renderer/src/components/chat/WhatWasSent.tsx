@@ -19,6 +19,7 @@ import { PURPOSE_LABEL } from '@shared/edits'
 import {
   HOW,
   NOT_RECORDED,
+  readWords,
   sentDetails,
   sentPrompt,
   sentSettings,
@@ -114,6 +115,16 @@ export function ReplySections({ reply, step }: { reply: ReplySent; step?: number
             )}
           </ul>
         )}
+        {reply.reads?.length ? (
+          <div className="mt-2" data-sent-reads>
+            <div className="text-2xs font-medium">Read from your folders</div>
+            <ul className="text-2xs text-muted-foreground">
+              {reply.reads.map((r, i) => (
+                <li key={`${r.sha256}-${i}`}>{readWords(r)}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {reply.files?.length ? (
           <div className="mt-2" data-sent-files>
             <div className="text-2xs font-medium">Files</div>

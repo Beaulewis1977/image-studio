@@ -14,6 +14,7 @@ import {
   type EntryKind,
   type FolderInfo
 } from '@shared/files'
+import { formatBytes } from '@shared/format'
 import { api, errorMessage } from './api'
 import { useApp } from './store'
 
@@ -55,7 +56,12 @@ const ACTION_WORDS: Record<AccessLogEntry['action'], string> = {
   preview: 'Previewed',
   attach: 'Attached',
   show: 'Shown in folder',
-  refused: 'Refused'
+  refused: 'Refused',
+  'ai-on': 'The AI may read',
+  'ai-off': 'The AI may no longer read',
+  list: 'Listed',
+  search: 'Searched',
+  read: 'Read'
 }
 
 const TRIED_WORDS: Record<NonNullable<AccessLogEntry['tried']>, string> = {
@@ -66,7 +72,9 @@ const TRIED_WORDS: Record<NonNullable<AccessLogEntry['tried']>, string> = {
   thumbnail: 'a thumbnail',
   preview: 'a preview',
   attach: 'attaching',
-  show: 'Show in folder'
+  show: 'Show in folder',
+  switch: '“The AI may read”',
+  read: 'the AI reading a file'
 }
 
 /** One log line in words. */
@@ -78,7 +86,22 @@ export function logWords(e: AccessLogEntry): string {
       : ACTION_WORDS[e.action]
   const why = e.action === 'refused' && e.code ? `: ${REFUSED[e.code] ?? e.code}` : ''
   const chat = e.action === 'attach' && e.chat ? ` to ${e.chat}` : ''
-  return `${what}${where ? ` ${where}` : ''}${chat}${why}`
+  // The AI's list, search or read (Phase 12b): sent where, or not sent.
+  const query = e.query ? ` for “${e.query}”` : ''
+  const ai =
+    e.action === 'list' || e.action === 'search' || e.action === 'read'
+      ? e.sent
+        ? ` · sent${e.to ? ` to ${e.to}` : ''}${e.chat ? ` in ${e.chat}` : ''}${sizeWords(e)}`
+        : ` · not sent${e.chat ? ` (${e.chat})` : ''}`
+      : ''
+  return `${what}${where ? ` ${where}` : ''}${query}${chat}${ai}${why}`
+}
+
+/** What an AI line sent: an image's bytes, else characters (names and text). */
+function sizeWords(e: AccessLogEntry): string {
+  if (e.bytes !== undefined) return ` (${formatBytes(e.bytes)})`
+  if (e.chars !== undefined) return ` (${e.chars.toLocaleString('en-US')} characters)`
+  return ''
 }
 
 // ─── The Files page ──────────────────────────────────────────────────────

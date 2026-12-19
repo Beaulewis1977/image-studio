@@ -130,6 +130,7 @@ const api: StudioApi = {
   fileFolders: () => invoke('files:folders'),
   approveFolder: () => invoke('files:add'),
   removeFolder: (id) => invoke('files:remove', id),
+  setFolderAi: (id, on) => invoke('files:setAi', id, on),
   listFolder: (id, names) => invoke('files:list', id, names),
   searchFiles: (id, names, query) => invoke('files:search', id, names, query),
   fileThumb: (id, names, size, force) => invoke('files:thumb', id, names, size, force),
@@ -139,6 +140,7 @@ const api: StudioApi = {
   showFileInFolder: (id, names) => invoke('files:show', id, names),
   fileAccessLog: (filter) => invoke('files:log', filter),
   clearFileAccessLog: () => invoke('files:clearLog'),
+  aiFilePreview: (card) => invoke('files:aiPreview', card),
 
   queryGallery: (q) => invoke<PackedGalleryResult>('gallery:query', q).then(unpackGalleryResult),
   queryGalleryPacked: (q) => invoke('gallery:query', q),

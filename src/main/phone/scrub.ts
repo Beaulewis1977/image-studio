@@ -6,6 +6,8 @@
 // (the phone's allow-list has no handler that returns one), and any text
 // that looks like a key or secret is masked anyway: the app's own redactor
 // (sk-…, Bearer …, api_key= / key= …) and token= / secret= / password= forms.
+// An approved folder's id (a file card's `folderId`, 1.12.0) never goes
+// either: the phone has no use for it, and it stays in the chat on the PC.
 
 import { redactKeys } from '@shared/errors'
 
@@ -30,6 +32,8 @@ const PATH_FIELDS: ReadonlySet<string> = new Set([
   'libraryRoot',
   'filePath'
 ])
+/** Fields the phone never gets, whatever they hold: an approved folder's id (Codex round 3 of 1.12.0). */
+const PC_ONLY_FIELDS: ReadonlySet<string> = new Set(['folderId'])
 const ON_PC = '(a folder on the PC)'
 const MAX_DEPTH = 40
 
@@ -62,6 +66,7 @@ function walk(v: unknown, o: ScrubOptions, depth: number): unknown {
   if (v instanceof Map || v instanceof Set) return undefined
   const out: Record<string, unknown> = {}
   for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (PC_ONLY_FIELDS.has(k)) continue
     // A path field (an image's file, a folder) is left out entirely. Any other
     // text keeps its field (a message may start with a path): the path in it is masked.
     if (typeof x === 'string' && PATH_FIELDS.has(k) && ABS_PATH.test(x)) continue

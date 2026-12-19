@@ -16,6 +16,13 @@
 //      and only then its journal entry closed (paid-work.ts). What was held
 //      for it stays held while it may still be running, and goes after.
 //
+// A file tool (Phase 12b, hard rule 9) always shows its file card at step 3,
+// whatever the approval settings say: exactly what it read and would send
+// (the content kept in memory by the card's id, for the PC's window only),
+// where it goes and how long the provider keeps it, with Send and Cancel.
+// Only the PC can OK it (reason 'file'). Cancel sends nothing and turns every
+// file tool off for the rest of the reply.
+//
 // A long job (a video, Phase 9b) returns to the chat model as soon as its
 // provider has an id for it ("started"): the clip runner (clips.ts) finishes
 // it in its card, with its own Stop, and the reply goes on (approved
@@ -42,8 +49,9 @@ import {
   type GateInput,
   type RequestOrigin
 } from '@shared/gate'
+import { FILE_REFUSED_TELL, keepsWords } from '@shared/file-tools'
 import { costOf } from '@shared/pricing'
-import { ZERO_COST, type Cost } from '@shared/providers/types'
+import { ZERO_COST, type Cost, type UsageLine } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
 import type { ProviderRegistry } from '../providers/registry'
 import {
@@ -55,9 +63,10 @@ import {
   type ToolCall
 } from '../providers/types'
 import { needsOk } from '../tools/approval'
-import { CREATE_IMAGE, EDIT_IMAGE } from '../tools/image-tools'
+import { CREATE_IMAGE, CREATE_VIDEO, EDIT_IMAGE } from '../tools/image-tools'
 import type { ToolRegistry } from '../tools/registry'
 import type { RunCtx, SaveMeta, ToolCallCtx, TurnInfo } from '../tools/types'
+import type { FilePreviews } from '../files/ai-previews'
 import type { ClipRunner } from './clips'
 import type { JobJournal, JobRecord } from './jobs'
 import { showCard } from './card'
@@ -109,6 +118,8 @@ export interface ToolRunnerHost {
   ): Promise<{ ids: string[]; failed: number }>
   /** An answer is back (1.9.2): quitting waits until the function it returns is called. */
   whileSaving(): () => void
+  /** What file cards show, by card id (Phase 12b: memory only, the PC's window only). */
+  previews: FilePreviews
 }
 
 const DECLINED_COST = 'Not done: the user declined because of the cost. Nothing was made.'
@@ -127,19 +138,47 @@ const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
     'Not run: your spending limits stopped a request in this reply, so it stopped. Send a new message to ask again.',
   charged:
-    'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.'
+    'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.',
+  files:
+    'Not run: a folder this reply read from may no longer be read (Settings → File access), so it stopped. Nothing more was sent.'
 }
 const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
     'Not done (nothing was sent): the user’s spending limits stopped a request in this reply, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
   charged:
-    'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.'
+    'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
+  files:
+    'Not done (nothing was sent): the user’s folder access changed, so this reply ends here. Don’t call any tool again in this reply.'
 }
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
 
 export class ToolRunner {
   constructor(private readonly h: ToolRunnerHost) {}
+
+  /**
+   * What a file card's content adds to the next request (Phase 12b): its
+   * input tokens and their price with this chat model (the provider's own
+   * rough estimate; null when a price isn't known). Information only: the
+   * next step goes through the whole gate as always.
+   */
+  private adds(
+    turn: TurnInfo,
+    chars: number,
+    images: number
+  ): { tokens: number; usd: number | null } {
+    const ref = turn.send.chatModel
+    const e = this.h.registry.get(ref.provider)?.estimate
+    const withIt = e?.chat?.(ref.model, chars, images)
+    const without = e?.chat?.(ref.model, 0, 0)
+    if (!withIt || !without) return { tokens: Math.ceil(Math.max(0, chars) / 4), usd: null }
+    const input = (lines: UsageLine[]): number =>
+      lines.filter((l) => l.unit === 'input_token').reduce((n, l) => n + l.quantity, 0)
+    const tokens = Math.max(0, input(withIt) - input(without))
+    const a = costOf(withIt, this.h.registry.prices(), true)
+    const b = costOf(without, this.h.registry.prices(), true)
+    return { tokens, usd: a.unknown || b.unknown ? null : Math.max(0, a.usd - b.usd) }
+  }
 
   async run(
     sid: string,
@@ -151,8 +190,12 @@ export class ToolRunner {
     /** The tools this request offered (a call to any other is refused, never run). */
     offered: ReadonlySet<string>,
     user?: Message,
-    /** load_skill was called in the same step (Phase 14a): an image call waits for the next step. */
-    skillStep = false
+    /**
+     * A read in the same step: load_skill (Phase 14a, true) or a file tool
+     * (Phase 12b, 'file'; it says so when both were). Every image and video
+     * call waits for the next step, once what was read is seen.
+     */
+    skillStep: boolean | 'file' = false
   ): Promise<{ item: ContextItem; cost: Cost }> {
     const h = this.h
     const at = rt.log.get(asstId)?.text.length ?? 0
@@ -170,14 +213,18 @@ export class ToolRunner {
         item: answer('Already done earlier in this reply (not run again).'),
         cost: ZERO_COST
       }
-    // A tool you declined earlier in this reply: no new card, no new ask.
-    if (live.declined?.has(call.name))
+    // A tool you declined earlier in this reply: no new card, no new ask (a
+    // file tool's Cancel turned every file tool off: its own words).
+    if (live.declined?.has(call.name)) {
+      const tell = h.tools.get(call.name)?.fileCard?.cancelTell
       return {
         item: answer(
-          `Not done: the user already declined ${call.name} in this reply.${notAgain(call.name)}`
+          tell ??
+            `Not done: the user already declined ${call.name} in this reply.${notAgain(call.name)}`
         ),
         cost: ZERO_COST
       }
+    }
     // Only a tool this request offered: one that exists but wasn't offered
     // (an image tool while the built-in image tool makes the images, a tool
     // the turn's models can't use) is treated as unknown.
@@ -201,14 +248,23 @@ export class ToolRunner {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: STOP_NOTE[ends] })
       return { item: answer(STOP_TELL[ends]), cost: ZERO_COST }
     }
-    // Read the skill first (Phase 14a): an image call in the same step as
-    // load_skill is refused (free; nothing is sent), and made in the next step.
-    if (skillStep && plugin && (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE)) {
-      const note = 'Waits for the skill: made in the next step.'
+    // Read first (Phase 14a's skill, Phase 12b's file; round 1 of the 12b
+    // review: one rule for both): any image or video call in the same step as
+    // a read is refused (free; nothing is sent), and made in the next step,
+    // once the chat model has seen what was read.
+    if (
+      skillStep &&
+      plugin &&
+      (call.name === CREATE_IMAGE || call.name === EDIT_IMAGE || call.name === CREATE_VIDEO)
+    ) {
+      const file = skillStep === 'file'
+      const note = `Waits for the ${file ? 'file' : 'skill'}: made in the next step.`
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note })
       return {
         item: answer(
-          `Not done (nothing was sent): read the skill first. Call ${call.name} again in your next step, using the skill.`
+          file
+            ? `Not done (nothing was sent): read the file first. Call ${call.name} again in your next step, using what you read.`
+            : `Not done (nothing was sent): read the skill first. Call ${call.name} again in your next step, using the skill.`
         ),
         cost: ZERO_COST
       }
@@ -263,7 +319,9 @@ export class ToolRunner {
         status: checked.status,
         note: checked.note
       })
-      return { item: answer(checked.tell), cost: ZERO_COST }
+      // A file tool's refusal tells the chat model nothing about your files
+      // (Phase 12b): the same words whatever the reason; the card says why.
+      return { item: answer(plugin.fileCard ? FILE_REFUSED_TELL : checked.tell), cost: ZERO_COST }
     }
     Object.assign(tool, checked.card ?? {})
     const args = checked.args
@@ -287,12 +345,35 @@ export class ToolRunner {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: VIDEO_BUSY_NOTE })
       return { item: answer(VIDEO_BUSY_TELL), cost: ZERO_COST }
     }
+    // A file tool (Phase 12b): what it read and would send. The card shows it
+    // (the content in memory, by the card's id, for the PC's window only) and
+    // run() sends exactly it.
+    const fileCard = plugin.fileCard
+    const fileShown = fileCard?.preview(args, ctx)
+    if (fileShown) {
+      const ref = turn.send.chatModel
+      const prov = h.registry.get(ref.provider)
+      tool.file = {
+        ...fileShown.info,
+        to: `${prov?.info.label ?? ref.provider} · ${turn.chatInfo?.label ?? ref.model}`,
+        keeps: keepsWords(ref.provider, prov?.info.kind),
+        adds: this.adds(turn, fileShown.adds.chars, fileShown.adds.images)
+      }
+    }
+    /** Not sent (Cancel, a stop, a hard stop): a file tool logs it. */
+    const notSent = (): void => {
+      if (!fileCard || !tool.file) return
+      tool.file = { ...tool.file, sent: false }
+      fileCard.cancelled(args, ctx, tool.file)
+    }
     let need = gateNow()
     if (need?.blocked) {
+      notSent()
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', confirm: need, note: need.message })
       return { item: answer(CAPPED), cost: ZERO_COST }
     }
-    const ask = needsOk(h.tools.approvalOf(plugin), plugin.risk)
+    // A file tool's card is always shown (hard rule 9), whatever its approval says.
+    const ask = !!fileCard || needsOk(h.tools.approvalOf(plugin), plugin.risk)
     // What your OK covered (a clip's gate runs again with it before it's sent).
     const approved = new Set<string>()
     if (need || ask) {
@@ -300,67 +381,107 @@ export class ToolRunner {
       // a reason that wasn't shown (another chat filled a budget while this
       // waited) asks again; a hard stop refuses.
       let first = true
-      while (first || uncovered(need, approved).length) {
-        // Each card shown has an id of its own (1.10.2): an OK given on an
-        // earlier one isn't counted for it.
-        const confirm: ConfirmNeed = showCard(
-          first && ask
-            ? {
-                reason: 'approval',
-                estimateUsd: estimate.usd,
-                // An add-on's approval is always the PC's.
-                ...(ctx.user?.origin === 'phone' ? { pcOnly: true } : {}),
-                message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
-              }
-            : need!
-        )
-        if (first) h.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm })
-        else
-          h.patchItem(sid, rt, asstId, call.id, (i) => ({
-            ...(i as ReplyTool),
-            status: 'waiting',
-            confirm
-          }))
-        first = false
-        h.setActivity(sid, 'waiting')
-        const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal, confirm.card!)
-        h.setActivity(sid, 'busy')
-        if (!ok) {
-          h.patchItem(sid, rt, asstId, call.id, (i) => ({
-            ...(i as ReplyTool),
-            status: live.abort.signal.aborted ? 'cancelled' : 'refused',
-            confirm: undefined,
-            note: ask ? 'Not run (you chose Skip).' : 'Not sent (you declined).'
-          }))
-          if (live.abort.signal.aborted)
-            throw new ProviderError(
-              appError('cancelled', 'Stopped', 'The reply was stopped.'),
-              'no'
-            )
-          ;(live.declined ??= new Set()).add(call.name)
-          return {
-            item: answer(`${ask ? DECLINED_OK : DECLINED_COST}${notAgain(call.name)}`),
-            cost: ZERO_COST
+      /** The file card's id while its content is held (dropped once you choose). */
+      let held: string | undefined
+      try {
+        while (first || uncovered(need, approved).length) {
+          // Each card shown has an id of its own (1.10.2): an OK given on an
+          // earlier one isn't counted for it.
+          const confirm: ConfirmNeed = showCard(
+            first && fileShown
+              ? {
+                  // Send or Cancel: only the PC can OK it, whatever Settings say.
+                  reason: 'file',
+                  estimateUsd: 0,
+                  pcOnly: true,
+                  message: `Send this to ${tool.file?.to ?? 'the chat model'}?${need ? ` ${need.message}` : ''}`
+                }
+              : first && ask
+                ? {
+                    reason: 'approval',
+                    estimateUsd: estimate.usd,
+                    // An add-on's approval is always the PC's.
+                    ...(ctx.user?.origin === 'phone' ? { pcOnly: true } : {}),
+                    message: `${plugin.card.label} waits for your OK${tool.summary ? `: ${tool.summary}` : ''}.${need ? ` ${need.message}` : ''}`
+                  }
+                : need!
+          )
+          if (first && fileShown) {
+            held = confirm.card!
+            h.previews.put(held, fileShown.content)
+          }
+          if (first) h.addItem(sid, rt, asstId, { ...tool, status: 'waiting', confirm })
+          else
+            h.patchItem(sid, rt, asstId, call.id, (i) => ({
+              ...(i as ReplyTool),
+              status: 'waiting',
+              confirm
+            }))
+          first = false
+          h.setActivity(sid, 'waiting')
+          const ok = await h.waitFor(rt, `${asstId}:${call.id}`, live.abort.signal, confirm.card!)
+          h.setActivity(sid, 'busy')
+          if (held) {
+            h.previews.drop(held)
+            held = undefined
+          }
+          if (!ok) {
+            notSent()
+            // You chose Cancel (not a Stop): the next message's context says so.
+            if (tool.file && !live.abort.signal.aborted)
+              tool.file = { ...tool.file, cancelled: true }
+            h.patchItem(sid, rt, asstId, call.id, (i) => ({
+              ...(i as ReplyTool),
+              status: live.abort.signal.aborted ? 'cancelled' : 'refused',
+              confirm: undefined,
+              ...(tool.file ? { file: tool.file } : {}),
+              note: fileCard
+                ? 'Not sent (you chose Cancel).'
+                : ask
+                  ? 'Not run (you chose Skip).'
+                  : 'Not sent (you declined).'
+            }))
+            if (live.abort.signal.aborted)
+              throw new ProviderError(
+                appError('cancelled', 'Stopped', 'The reply was stopped.'),
+                'no'
+              )
+            // One Cancel turns every file tool off for the rest of the reply.
+            for (const n of fileCard?.group ?? [call.name]) (live.declined ??= new Set()).add(n)
+            return {
+              item: answer(
+                fileCard
+                  ? fileCard.cancelTell
+                  : `${ask ? DECLINED_OK : DECLINED_COST}${notAgain(call.name)}`
+              ),
+              cost: ZERO_COST
+            }
+          }
+          // Allow (an add-on's approval) and Send (a file card) never cover a
+          // budget's hard stop or a card charge: those ask again with their
+          // own card (Send anyway).
+          for (const r of confirm.reason === 'approval' || confirm.reason === 'file'
+            ? approvalCovers(need)
+            : need
+              ? needItems(need)
+              : [])
+            approved.add(r)
+          need = gateNow()
+          if (need?.blocked) {
+            notSent()
+            h.patchItem(sid, rt, asstId, call.id, (i) => ({
+              ...(i as ReplyTool),
+              status: 'refused',
+              confirm: need!,
+              ...(tool.file ? { file: tool.file } : {}),
+              note: need!.message
+            }))
+            return { item: answer(CAPPED), cost: ZERO_COST }
           }
         }
-        // Allow (an add-on's approval) never covers a budget's hard stop or a
-        // card charge: those ask again with their own card (Send anyway).
-        for (const r of confirm.reason === 'approval'
-          ? approvalCovers(need)
-          : need
-            ? needItems(need)
-            : [])
-          approved.add(r)
-        need = gateNow()
-        if (need?.blocked) {
-          h.patchItem(sid, rt, asstId, call.id, (i) => ({
-            ...(i as ReplyTool),
-            status: 'refused',
-            confirm: need!,
-            note: need!.message
-          }))
-          return { item: answer(CAPPED), cost: ZERO_COST }
-        }
+      } finally {
+        // However the wait ends (a stop, an error): its content goes.
+        if (held) h.previews.drop(held)
       }
       h.patchItem(sid, rt, asstId, call.id, (i) => ({
         ...(i as ReplyTool),
@@ -537,7 +658,8 @@ export class ToolRunner {
             ...meta,
             tool: { name: call.name, source: plugin.source, callId: call.id }
           }),
-        messagesNow: () => rt.log.list()
+        messagesNow: () => rt.log.list(),
+        ...(tool.file ? { file: tool.file } : {})
       }
       // 6. It runs.
       let ran
@@ -592,6 +714,8 @@ export class ToolRunner {
           ...(i as ReplyTool),
           status: stopped ? 'cancelled' : 'failed',
           progress: undefined,
+          // A file card whose run failed: nothing from it went.
+          ...((i as ReplyTool).file ? { file: { ...(i as ReplyTool).file!, sent: false } } : {}),
           // A stop isn't an error: the card says "Stopped" and nothing else.
           ...(stopped ? {} : { error: info }),
           // Refused before any work: not charged (and nothing stays held).
@@ -619,16 +743,23 @@ export class ToolRunner {
         const result = await ran.finish()
         // No usage reported: exactly what was held for it, once (1.8.3).
         const cost = (ran.usageMissing && held) || costOf(ran.usage, h.registry.prices())
-        h.patchItem(sid, rt, asstId, call.id, (i) => ({
-          ...(i as ReplyTool),
-          status: 'done',
-          progress: undefined,
-          ...(result.note ? { note: result.note } : {})
-        }))
+        h.patchItem(sid, rt, asstId, call.id, (i) => {
+          const t = i as ReplyTool
+          return {
+            ...t,
+            status: 'done',
+            progress: undefined,
+            ...(result.note ? { note: result.note } : {}),
+            // A file card: Sent (or refused at Send: nothing from it went).
+            ...(t.file ? { file: { ...t.file, sent: result.fileSent ?? true } } : {})
+          }
+        })
         await h.paid.settle(sid, rt, asstId, job.id, cost, {
           keepOpen: h.keepUnsaved(sid, rt, asstId, job, result.unsaved ?? 0)
         })
-        return { item: answer(result.output, result.images ?? []), cost }
+        // Refused at Send (a file tool): the same words as any refusal of one.
+        const output = fileCard && result.fileSent === false ? FILE_REFUSED_TELL : result.output
+        return { item: answer(output, result.images ?? []), cost }
       } finally {
         saved()
       }

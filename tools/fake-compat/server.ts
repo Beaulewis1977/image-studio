@@ -22,6 +22,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fakePng } from '../fake-openai/responses'
+import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -132,6 +133,9 @@ export async function startFakeCompat(): Promise<FakeCompat> {
         if (tools.some((t) => (t.function as Json | undefined)?.strict !== undefined))
           return fail(res, 400, 'strict isn’t supported here.')
         const msgs = Array.isArray(b.messages) ? (b.messages as Json[]) : []
+        // Tests only (Phase 12b): an error that quotes what the request held.
+        const echo = echoed(msgs)
+        if (echo) return fail(res, 400, `Bad message near “${echo}”.`)
         const last = msgs[msgs.length - 1]
         const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
         const userText =
@@ -145,6 +149,16 @@ export async function startFakeCompat(): Promise<FakeCompat> {
               : ''
         const afterTool = last?.role === 'tool' || /^\[Images from/.test(userText)
         const names = tools.map((t) => String((t.function as Json | undefined)?.name))
+        // Tests only (Phase 12b): scripted calls (tools/fake-script.ts), the
+        // step counted by the runs of tool results after the user's message.
+        const userAt = msgs.lastIndexOf(lastUser as Json)
+        const scripted = isScripted(userText)
+          ? scriptedCalls(
+              userText,
+              stepOf(msgs.slice(userAt + 1), (m) => m.role === 'tool'),
+              names
+            )
+          : null
         // noids: after its first picture, "again" asks for a second one (1.9.2).
         const again =
           scenario === 'noids' &&
@@ -153,15 +167,20 @@ export async function startFakeCompat(): Promise<FakeCompat> {
           msgs.filter((m) => m.role === 'tool').length === 1 &&
           names.includes('create_image')
         const wantsImage =
-          (!afterTool && IMAGE_WORDS.test(said(userText)) && names.includes('create_image')) ||
-          again
-        const reply = again
-          ? 'One more.'
-          : afterTool
-            ? 'All done.'
-            : wantsImage
-              ? 'On it.'
-              : `Fake heard: ${userText}`
+          !scripted &&
+          ((!afterTool && IMAGE_WORDS.test(said(userText)) && names.includes('create_image')) ||
+            again)
+        const reply = scripted
+          ? scripted.length
+            ? 'Looking.'
+            : 'Done reading.'
+          : again
+            ? 'One more.'
+            : afterTool
+              ? 'All done.'
+              : wantsImage
+                ? 'On it.'
+                : `Fake heard: ${userText}`
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const chunk = (d: Json): void => {
           res.write(
@@ -244,8 +263,33 @@ export async function startFakeCompat(): Promise<FakeCompat> {
               }
             ]
           })
+        // Tests only (Phase 12b): the scripted calls for this step.
+        for (const [k, c] of (scripted ?? []).entries())
+          chunk({
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: k,
+                      id: `call_s${++n}`,
+                      type: 'function',
+                      function: { name: c.name, arguments: JSON.stringify(c.args) }
+                    }
+                  ]
+                }
+              }
+            ]
+          })
         chunk({
-          choices: [{ index: 0, delta: {}, finish_reason: wantsImage ? 'tool_calls' : 'stop' }]
+          choices: [
+            {
+              index: 0,
+              delta: {},
+              finish_reason: wantsImage || scripted?.length ? 'tool_calls' : 'stop'
+            }
+          ]
         })
         const opts = b.stream_options as Json | undefined
         if (opts?.include_usage === true && scenario !== 'nousage')

@@ -99,6 +99,8 @@ import {
   sameRef,
   ZERO_COST,
   type Cost,
+  type ErrorInfo,
+  type ErrorKind,
   type OptionValue,
   type ModelInfo,
   type ModelRef,
@@ -187,12 +189,15 @@ import {
   sentRefs,
   type NameFrom,
   type ReplySent,
+  type SentRead,
   type SentRecord,
   type SentSkill
 } from '@shared/sent'
 import { cleanFileName, givenName } from '@shared/naming'
 import type { ApprovalOverrides, TurnInfo } from '../tools/types'
 import { ToolRunner } from './tool-runner'
+import { FILE_TOOLS, type FileCardInfo } from '@shared/file-tools'
+import { FilePreviews } from '../files/ai-previews'
 import { ClipRunner } from './clips'
 
 /** How many requests one reply may make with tools before the app stops it (image chats). */
@@ -241,8 +246,13 @@ export interface ChatServiceDeps {
   /** Copies without location (Regenerate and card actions make one when needed). */
   uploads?: UploadStore
   now?: () => number
-  /** Tools besides the app's image tools (tests: a fake tool; add-ons later). */
+  /** Tools besides the app's image tools (tests: a fake tool; the media and file tools; add-ons later). */
   tools?: AnyTool[]
+  /**
+   * What file cards show (Phase 12b), by card id: memory only, read by the
+   * PC's window over files:aiPreview (default: one of the service's own).
+   */
+  filePreviews?: FilePreviews
   /** Approval settings over the tools' own defaults (in code for now; Settings with Add-ons A). */
   approvals?: () => ApprovalOverrides
   /** Requests per reply with tools before the app stops it (default 6; agent-style work may raise it later). */
@@ -346,10 +356,18 @@ export const LIMITS_STOPPED =
  */
 export const CHARGED_STOPPED =
   'A request in this reply failed and may have been charged, so this reply stopped here: nothing was asked for again. Send a new message to try again.'
+/**
+ * A reply stopped because a folder it read from (and sent) was turned off or
+ * removed in Settings → File access (Phase 12b, round 1 of the review): its
+ * next request would have carried what was read, so it isn't sent.
+ */
+export const FILES_CHANGED =
+  'Folder access changed: nothing more was sent. A folder this reply read from was turned off or removed in Settings → File access, so this reply stopped here.'
 /** The note a reply gets when it ends after a step, by why (Live.endsAfterStep). */
 const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits: LIMITS_STOPPED,
-  charged: CHARGED_STOPPED
+  charged: CHARGED_STOPPED,
+  files: FILES_CHANGED
 }
 
 /**
@@ -508,7 +526,8 @@ export class ChatService {
       },
       saveResults: (sid, rt, asstId, callId, results, meta) =>
         this.saveResults(sid, rt, asstId, callId, results, meta),
-      whileSaving: () => this.whileSaving()
+      whileSaving: () => this.whileSaving(),
+      previews: d.filePreviews ?? new FilePreviews()
     })
   }
 
@@ -1275,7 +1294,11 @@ export class ChatService {
     forced: boolean,
     resumeMode?: 'native' | 'tools' | 'none',
     animate = false,
-    phone = false
+    phone = false,
+    /** A "Write the prompt" message (Phase 14b): no file tools. */
+    helper = false,
+    /** A reply picked up after a restart (Phase 12b): no file tools. */
+    recovered = false
   ): TurnInfo {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
@@ -1287,7 +1310,7 @@ export class ChatService {
         ? 'none'
         : forced
           ? 'tools'
-          : this.native(send, chatInfo)
+          : this.native(send, chatInfo, { phone, animate })
             ? 'native'
             : chatInfo?.chat?.functionTools && imageInfo?.image
               ? 'tools'
@@ -1299,6 +1322,8 @@ export class ChatService {
       videoInfo,
       ...(animate ? { animate: true } : {}),
       ...(phone ? { phone: true } : {}),
+      ...(helper ? { helper: true } : {}),
+      ...(recovered ? { recovered: true } : {}),
       imagePath: mode,
       // The built-in tool would have made the images, but the daily cap is on.
       capTool: mode === 'tools' && !forced && this.capOn() && this.nativeTool(send, chatInfo),
@@ -1624,7 +1649,14 @@ export class ChatService {
     else {
       const layeredDraft = attachments.some((a) => a.maskId || a.markupId) || !!draft.helperLayer
       const sk = this.skillsFor(
-        this.turnFor(send, layeredDraft, undefined, !!draft.animate, origin === 'phone'),
+        this.turnFor(
+          send,
+          layeredDraft,
+          undefined,
+          !!draft.animate,
+          origin === 'phone',
+          !!draft.helper
+        ),
         attachments,
         layeredDraft
       )
@@ -1666,7 +1698,9 @@ export class ChatService {
         (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
       ) {
         includesImage = true
-        const native = send.mode === 'chat' && this.native(send, chatInfo)
+        const native =
+          send.mode === 'chat' &&
+          this.native(send, chatInfo, { phone: origin === 'phone', animate: !!draft.animate })
         // A follow-up with nothing attached ("make the sky darker") may edit an
         // earlier image: OpenAI's built-in tool, or the app's edit_image when the
         // image model can edit (1.7.1). It counts as one input image, priced by
@@ -1960,7 +1994,12 @@ export class ChatService {
   }
 
   /** The chat model drives its provider's own image tool with this image model. */
-  private native(send: SendOptions, chatInfo: ModelInfo | undefined): boolean {
+  private native(
+    send: SendOptions,
+    chatInfo: ModelInfo | undefined,
+    /** The message is from the phone, or "Animate SVG" (no file tools then). */
+    o: { phone?: boolean; animate?: boolean } = {}
+  ): boolean {
     // With the daily cap on, images go through the app's own tools: their
     // prompt is known before each image request is sent, so its cost is
     // bounded exactly (the built-in tool's prompt, written by the chat model,
@@ -1968,7 +2007,28 @@ export class ChatService {
     // A project set to "Use the app's image tools" (Phase 14a): file names from
     // the chat model and "read the skill first" work there (no partial previews).
     if (send.appImageTools && chatInfo?.chat?.functionTools) return false
+    // The file tools are offered (Phase 12b, round 1 of the review): the
+    // built-in tool could make an image in the same step as a read, and it
+    // can't be held for the next step, so the app's image tools make them.
+    if (chatInfo?.chat?.functionTools && this.fileToolsOffered(send, chatInfo, o)) return false
     return !this.capOn() && !this.gifOut(send) && this.nativeTool(send, chatInfo)
+  }
+
+  /** The file tools (Phase 12b) would be offered with this message: a folder the AI may read, on the PC. */
+  private fileToolsOffered(
+    send: SendOptions,
+    chatInfo: ModelInfo | undefined,
+    o: { phone?: boolean; animate?: boolean }
+  ): boolean {
+    const turn: TurnInfo = {
+      send,
+      chatInfo,
+      imagePath: 'tools',
+      capTool: false,
+      ...(o.phone ? { phone: true } : {}),
+      ...(o.animate ? { animate: true } : {})
+    }
+    return this.tools.offered(turn).some((t) => !!t.fileCard)
   }
 
   /**
@@ -2466,6 +2526,10 @@ export class ChatService {
       await this.finishSettled(settled)
       return
     }
+    // It sent something from your files (Phase 12b, round 2 of the review):
+    // a Retry starts fresh from the app's own copy (which never holds file
+    // content): never picked up by its id, never chained by the provider's note.
+    const fromFiles = filesSent(a).length > 0
     // A background reply that may still be at the provider: pick it up instead of paying again.
     const job = this.d.jobs
       .forMessage(a.id)
@@ -2479,7 +2543,7 @@ export class ChatService {
           (j.state === 'running' || j.state === 'unknown' || j.state === 'failed')
       )
       .sort((x, y) => y.createdAt - x.createdAt)[0]
-    if (job && this.canResume(job) && a.charged === 'maybe') {
+    if (job && !fromFiles && this.canResume(job) && a.charged === 'maybe') {
       await this.resumeJob(job)
       return
     }
@@ -2530,6 +2594,8 @@ export class ChatService {
       return
     }
     rt.log.put({ ...a, confirm: undefined, updatedAt: this.now() })
+    // No previous_response_id or other provider note for it (see fromFiles).
+    if (fromFiles) rt.log.setState(null)
     // A Retry from the phone runs as the phone's turn (whoever sent the message).
     const refused = await this.startTurn(
       sid,
@@ -2656,6 +2722,19 @@ export class ChatService {
     return null
   }
 
+  /**
+   * Every folder this reply sent something from may still be read (Phase
+   * 12b): from its saved file cards you chose Send on (round 2 of the
+   * review: never from memory, so a reply picked up after a restart is
+   * checked too). A card without its folder's id, or a folder no file tool
+   * can check, counts as one that may not.
+   */
+  private filesStillAllowed(rt: Runtime, asstId: string): boolean {
+    return filesSent(rt.log.get(asstId)).every(
+      (t) => !!t.file.folderId && !!this.tools.get(t.name)?.fileCard?.folderAllowed(t.file.folderId)
+    )
+  }
+
   /** A "Send now" message is waiting to go in at the next step. */
   private steerWaiting(rt: Runtime): boolean {
     return rt.log.list().some((m) => m.role === 'user' && m.status === 'queued' && m.steer)
@@ -2668,31 +2747,7 @@ export class ChatService {
 
   /** What a chat request holds, for an upper bound (UTF-8 bytes, items, images with their sizes). */
   private requestBound(req: ChatRequest): RequestSize {
-    let bytes = Buffer.byteLength(req.instructions) + Buffer.byteLength(JSON.stringify(req.tools))
-    const images: ImageDims[] = []
-    let pdfs = 0
-    for (const c of req.context) {
-      for (const i of c.images) images.push(this.dims(i.assetId))
-      // Files (Phase 11): text as it's sent (UTF-8: at most 1.5x a UTF-16
-      // file's bytes, the same for UTF-8) with its two marker lines; a byte
-      // is at most a token. PDFs: bounded by the model's input limit.
-      if (c.role === 'user')
-        for (const f of c.files ?? []) {
-          if (f.kind === 'pdf') pdfs++
-          else bytes += Math.ceil(f.bytes * 1.5) + Buffer.byteLength(f.name) * 2 + 40
-        }
-      if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
-      else bytes += Buffer.byteLength(c.text)
-      if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
-    }
-    // The provider's note goes too where the provider resends it (Gemini: the
-    // saved steps of earlier replies, their function calls and results).
-    let items = req.context.length + 1
-    if (req.state) {
-      bytes += Buffer.byteLength(JSON.stringify(req.state.data))
-      items += Object.values(req.state.data).flat(2).length
-    }
-    return { bytes, items, images, ...(pdfs ? { pdfs } : {}) }
+    return requestBound(req, (id) => this.dims(id))
   }
 
   private dims(assetId: string): ImageDims {
@@ -3015,7 +3070,12 @@ export class ChatService {
       if (live.quitting) return
       const stopped = live.abort.signal.aborted && live.stopping
       const pe = err instanceof ProviderError ? err : undefined
-      const info = pe?.info ?? toErrorInfo(err, 'The reply failed')
+      const raw = pe?.info ?? toErrorInfo(err, 'The reply failed')
+      // Its requests carried what you sent from your folders (Phase 12b): the
+      // provider's own words could quote it, so only the error's kind and
+      // status are kept and shown (the PC, the phone, the log). From its
+      // saved file cards (round 2 of the review), after a restart too.
+      const info = filesSent(rt.log.get(asstId)).length ? fileSafeError(raw) : raw
       if (stopped) {
         // Stop it at the provider too, where it can be (a background reply).
         if (live.handle && !live.cancelled && !live.cancelTried && live.provider?.chat?.cancel)
@@ -3359,6 +3419,31 @@ export class ChatService {
   }
 
   /**
+   * "What was sent" (Phase 12b): what a file tool sent, as its card says
+   * (where, what, the SHA-256 of exactly what went), never its content. Only
+   * what you chose to Send; an image made later in the reply records it.
+   */
+  private recordRead(rt: Runtime, asstId: string, key: string, step: number): void {
+    const m = rt.log.get(asstId)
+    const card = m?.items?.find((i) => i.type === 'tool' && i.key === key)
+    const f = card?.type === 'tool' ? card.file : undefined
+    if (!m?.sent || !f?.sent) return
+    const read: SentRead = {
+      tool: f.tool,
+      folder: f.folder,
+      names: [...f.names],
+      ...(f.query !== undefined ? { query: f.query } : {}),
+      what: f.what,
+      ...(f.chars !== undefined ? { chars: f.chars } : {}),
+      ...(f.bytes !== undefined ? { bytes: f.bytes } : {}),
+      sha256: f.sha256,
+      step
+    }
+    const sent: ReplySent = { ...m.sent, reads: [...(m.sent.reads ?? []), read] }
+    this.patch(m.sessionId, rt, asstId, (x) => ({ ...x, sent }))
+  }
+
+  /**
    * An image's "What was sent" record, made when it's saved: the reply's
    * record (skills read after this image's step left out), its step, the
    * estimate that was held, the app's notes and its file name.
@@ -3382,6 +3467,10 @@ export class ChatService {
             ...a.sent,
             ...(a.sent.loaded
               ? { loaded: a.sent.loaded.filter((l) => step === undefined || (l.step ?? 0) <= step) }
+              : {}),
+            // What was read in an earlier step (Phase 12b): seen by the request that made it.
+            ...(a.sent.reads
+              ? { reads: a.sent.reads.filter((r) => step === undefined || r.step < step) }
               : {})
           }
         : undefined
@@ -3447,18 +3536,34 @@ export class ChatService {
     return buildInstructions({
       system: settings.chat.systemInstructions,
       project: text ? `Project instructions:\n${text}` : '',
-      guidance: toolGuidance(
-        sk.turn.imagePath,
-        imageInfo,
-        !!imageInfo?.image?.edit,
-        send.mode === 'general',
-        canLoad
-      ),
+      guidance: [
+        toolGuidance(
+          sk.turn.imagePath,
+          imageInfo,
+          !!imageInfo?.image?.edit,
+          send.mode === 'general',
+          canLoad
+        ),
+        ...this.toolLines(sk.turn, offered)
+      ].join(' '),
       extra: [],
       inUse: sk.inUse,
       listed: sk.listed,
       canLoad
     })
+  }
+
+  /**
+   * The lines the offered tools add to the tool guidance (the file tools'
+   * folders and their data rule, Phase 12b), each once.
+   */
+  private toolLines(turn: TurnInfo, offered: ReadonlySet<string>): string[] {
+    const lines = this.tools
+      .all()
+      .filter((t) => offered.has(t.name))
+      .map((t) => t.guidance?.(turn) ?? '')
+      .filter(Boolean)
+    return [...new Set(lines)]
   }
 
   /** The chat's project's instructions (Chat mode only; Direct sends your exact words). */
@@ -3521,7 +3626,11 @@ export class ChatService {
         !!forced,
         resume?.chatMode,
         !!user.animate,
-        user.origin === 'phone' || !!live.phone
+        user.origin === 'phone' || !!live.phone,
+        !!user.helper,
+        // Picked up after a restart: what you chose on its file cards (a
+        // Cancel) isn't known any more, so no file tools (Phase 12b).
+        !!resume
       ),
       user.attachments,
       !!layered(user) || !!user.helperLayer
@@ -3566,7 +3675,16 @@ export class ChatService {
       // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
       guidance: user.helper
         ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
-        : toolGuidance(mode, imageInfo, !!imageInfo?.image?.edit, send.mode === 'general', canLoad),
+        : [
+            toolGuidance(
+              mode,
+              imageInfo,
+              !!imageInfo?.image?.edit,
+              send.mode === 'general',
+              canLoad
+            ),
+            ...this.toolLines(turn, offered)
+          ].join(' '),
       extra: [
         forced
           ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
@@ -3630,6 +3748,9 @@ export class ChatService {
       const step = stepBase + round
       this.replyStep.set(asstId, step)
       if (rt.log.get(asstId)?.step !== step) this.patch(sid, rt, asstId, (m) => ({ ...m, step }))
+      // What this reply sent from your folders (Phase 12b) goes in every later
+      // request: a folder turned off or removed since, and it ends here.
+      if (round > 0 && !this.filesStillAllowed(rt, asstId)) live.endsAfterStep ??= 'files'
       // The final limits check refused a tool's send (1.8.3), or a paid tool
       // call failed and may have been charged (1.9.2): the reply ends here,
       // between steps (what it already did is kept); a new message is needed.
@@ -3840,6 +3961,16 @@ export class ChatService {
             if (!live.abort.signal.aborted) live.endsAfterStep ??= 'limits'
             throw err
           }
+          // What it sent from your folders goes in this request too (Phase
+          // 12b): a folder turned off or removed meanwhile (a Next step card
+          // waiting for your OK, say), and nothing is sent.
+          if (!this.filesStillAllowed(rt, asstId)) {
+            live.endsAfterStep ??= 'files'
+            throw new ProviderError(
+              appError('bad_request', 'Folder access changed', FILES_CHANGED),
+              'no'
+            )
+          }
         }
       let outcome: ChatOutcome
       live.round = {
@@ -3987,13 +4118,19 @@ export class ChatService {
       // A skill read in this step (Phase 14a): an image call of the app's tools
       // in the same step is refused (free), so the image is made in the next
       // step, with the skill read.
-      const skillStep = outcome.toolCalls.some((c) => c.name === LOAD_SKILL)
+      // A file read in this step (Phase 12b) likewise; any read holds every
+      // image and video call until the next step ('file' when a file tool
+      // was one of them: its words).
+      const skillStep = outcome.toolCalls.some((c) => FILE_TOOLS.includes(c.name))
+        ? ('file' as const)
+        : outcome.toolCalls.some((c) => c.name === LOAD_SKILL)
       for (const call of outcome.toolCalls) {
         const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user, skillStep)
         toolCost = addCosts(toolCost, r.cost)
         results.push(r.item)
         if (call.name === LOAD_SKILL && r.item.role === 'tool')
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
+        if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
       }
       req = {
         ...req,
@@ -4003,6 +4140,12 @@ export class ChatService {
           : req.tools,
         // Made to call the edit tool once (the masked edit); free after that.
         toolChoice: undefined,
+        // It carries what you sent from your files (Phase 12b, round 2 of the
+        // review): never a resumable reply (OpenAI's store: false, no
+        // background, no previous_response_id). If the app closes or the
+        // connection drops, it ends "may have been charged" and nothing of
+        // it is continued (Retry starts fresh).
+        ...(filesSent(rt.log.get(asstId)).length ? { resumable: false } : {}),
         context: [
           ...req.context,
           {
@@ -4033,8 +4176,13 @@ export class ChatService {
     if (afterTools) closeAfterTools()
     // The provider's note for next turn: it now covers this reply too. A turn
     // with the app's tools starts fresh next time (the copy is rebuilt),
-    // unless the provider's note is kept by the app's own items (Gemini).
-    if ((!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
+    // unless the provider's note is kept by the app's own items (Gemini). A
+    // reply that sent anything from your files (Phase 12b) always starts
+    // fresh: what was read goes in its reply only, never again with later
+    // messages (Gemini's note would carry its function_result text), and the
+    // app's copy never holds it (a line says what was read, in its place).
+    const sentFiles = filesSent(rt.log.get(asstId)).length > 0
+    if (!sentFiles && (!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
       rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
@@ -5745,6 +5893,40 @@ const STEERED =
 const UNSAVED =
   'Some images couldn’t be saved. They were paid for, so the app fetches them again (without making them again) the next time it starts.'
 
+/**
+ * What a chat request holds, for an upper bound (UTF-8 bytes, items, images
+ * with their sizes: `dims` gives an asset's, unknown for anything else, such
+ * as an image the AI's read_file read, so it's bounded at its largest). Every
+ * image in it counts, a tool result's too, as in requestSize.
+ */
+export function requestBound(req: ChatRequest, dims: (assetId: string) => ImageDims): RequestSize {
+  let bytes = Buffer.byteLength(req.instructions) + Buffer.byteLength(JSON.stringify(req.tools))
+  const images: ImageDims[] = []
+  let pdfs = 0
+  for (const c of req.context) {
+    for (const i of c.images) images.push(dims(i.assetId))
+    // Files (Phase 11): text as it's sent (UTF-8: at most 1.5x a UTF-16
+    // file's bytes, the same for UTF-8) with its two marker lines; a byte
+    // is at most a token. PDFs: bounded by the model's input limit.
+    if (c.role === 'user')
+      for (const f of c.files ?? []) {
+        if (f.kind === 'pdf') pdfs++
+        else bytes += Math.ceil(f.bytes * 1.5) + Buffer.byteLength(f.name) * 2 + 40
+      }
+    if (c.role === 'tool') bytes += Buffer.byteLength(c.name) + Buffer.byteLength(c.output)
+    else bytes += Buffer.byteLength(c.text)
+    if (c.role === 'assistant') bytes += Buffer.byteLength(JSON.stringify(c.toolCalls))
+  }
+  // The provider's note goes too where the provider resends it (Gemini: the
+  // saved steps of earlier replies, their function calls and results).
+  let items = req.context.length + 1
+  if (req.state) {
+    bytes += Buffer.byteLength(JSON.stringify(req.state.data))
+    items += Object.values(req.state.data).flat(2).length
+  }
+  return { bytes, items, images, ...(pdfs ? { pdfs } : {}) }
+}
+
 /** How big a chat request is: everything in it, with every image (for its estimate). */
 export function requestSize(req: ChatRequest): {
   chars: number
@@ -5791,6 +5973,62 @@ function animateGuidance(svg: string, sourceGone = false): string {
         ? 'The SVG the user picked isn’t available any more: finish with what you have so far.'
         : 'There is no SVG to start from: draw one from the user’s description.'
   ].join('\n\n')
+}
+
+/**
+ * What a reply sent from your folders (Phase 12b): its file cards you chose
+ * Send on, as saved with it (round 2 of the review: never from memory, so
+ * after a restart too).
+ */
+export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCardInfo })[] {
+  return (m?.items ?? []).filter(
+    (i): i is ReplyTool & { file: FileCardInfo } => i.type === 'tool' && !!i.file?.sent
+  )
+}
+
+/** The app's own error kinds: anything else a provider's error says is shown as 'unknown'. */
+const ERROR_KINDS: ReadonlySet<string> = new Set<ErrorKind>([
+  'invalid_key',
+  'permission',
+  'rate_limit',
+  'credit_exhausted',
+  'spend_limit',
+  'quota',
+  'moderation',
+  'bad_request',
+  'not_found',
+  'model_retired',
+  'overloaded',
+  'server',
+  'network',
+  'timeout',
+  'redirect',
+  'cancelled',
+  'blocked',
+  'budget',
+  'unknown'
+])
+
+/**
+ * A reply's error when its requests carried what you sent from your folders
+ * (Phase 12b, round 1 of the review): its kind and HTTP status only, never
+ * the provider's own words (they could quote the file). What the app itself
+ * knows (retry, the effort or option it refused, a help page) stays.
+ */
+export function fileSafeError(info: ErrorInfo): ErrorInfo {
+  const kind = ERROR_KINDS.has(info.kind) ? info.kind : 'unknown'
+  return {
+    kind,
+    ...(info.status ? { status: info.status } : {}),
+    title: 'The request failed',
+    message: `The provider answered with an error (${kind}${info.status ? `, HTTP ${info.status}` : ''}). Its own words aren’t shown or kept: this reply’s request carried what you sent from your files, and they could quote it.`,
+    ...(info.retryable !== undefined ? { retryable: info.retryable } : {}),
+    ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
+    ...(info.terminal ? { terminal: true } : {}),
+    ...(info.effortRefused ? { effortRefused: info.effortRefused } : {}),
+    ...(info.optionRefused ? { optionRefused: info.optionRefused } : {}),
+    ...(info.link ? { link: info.link } : {})
+  }
 }
 
 function incompleteNote(reason: string | undefined): string {

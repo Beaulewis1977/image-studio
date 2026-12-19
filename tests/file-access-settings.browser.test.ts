@@ -108,6 +108,62 @@ describe('Settings → File access', () => {
     }
   })
 
+  it('“The AI may read” starts off on every folder; on and off ask the main process; a failed save says so (Phase 12b)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await openFileAccess(page)
+      await expect.poll(() => rows(page).count()).toBe(2)
+      const art = page.getByRole('switch', { name: 'The AI may read Art', exact: true })
+      const notes = page.getByRole('switch', { name: 'The AI may read Notes', exact: true })
+      expect(await art.getAttribute('aria-checked')).toBe('false')
+      expect(await notes.getAttribute('aria-checked')).toBe('false')
+      await art.click()
+      await expect.poll(() => art.getAttribute('aria-checked')).toBe('true')
+      expect(await notes.getAttribute('aria-checked')).toBe('false')
+      await art.click()
+      await expect.poll(() => art.getAttribute('aria-checked')).toBe('false')
+      const aiCalls = (
+        await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.calls)
+      ).filter((c) => c.name === 'setFolderAi')
+      expect(aiCalls.map((c) => c.args)).toEqual([
+        ['a1b2c3d4e5f60718', true],
+        ['a1b2c3d4e5f60718', false]
+      ])
+      // Turning it on can't be saved: it says so, and stays off.
+      await setFiles(page, `files.aiSaveFails = true`)
+      await notes.click()
+      await page.getByText('It couldn’t be saved, so it stays off.', { exact: false }).waitFor()
+      await expect.poll(() => notes.getAttribute('aria-checked')).toBe('false')
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('a folder in OneDrive: its switch can’t be turned on, and its note says why (Phase 12b)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await setFiles(page, `files.folders[1].aiNote = 'The AI can’t read a folder in OneDrive.'`)
+      await openFileAccess(page)
+      const notes = page.getByRole('switch', { name: 'The AI may read Notes', exact: true })
+      await expect.poll(() => notes.isDisabled()).toBe(true)
+      expect(await notes.getAttribute('aria-checked')).toBe('false')
+      expect(await page.locator('[data-ai-note]').allTextContents()).toEqual([
+        'The AI can’t read a folder in OneDrive.'
+      ])
+      expect(
+        await page.getByRole('switch', { name: 'The AI may read Art', exact: true }).isDisabled()
+      ).toBe(false)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('nothing here is ever reset, and search finds it', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h, { fileFolders: true })
@@ -175,6 +231,44 @@ describe('Settings → File access', () => {
       await log.locator('[data-log-empty]').waitFor()
       const s = await page.evaluate(() => (globalThis as unknown as { stub: Stub }).stub.files.log)
       expect(s).toEqual([])
+    } finally {
+      await closePage(page)
+    }
+  })
+
+  it('the AI’s lines: marked AI, what it sent where (never content), and “The AI only” (Phase 12b)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await setFiles(
+        page,
+        `files.log = [
+          { t: 1, by: 'you', action: 'ai-on', folderId: 'a1b2c3d4e5f60718', folder: 'Art' },
+          { t: 2, by: 'ai', action: 'read', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['notes.md'], sent: true, chars: 1234, sha256: '${'ab'.repeat(32)}', to: 'OpenAI · GPT-6 Luna', chat: 'Fox cards' },
+          { t: 3, by: 'ai', action: 'list', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: [], sent: false, chat: 'Fox cards' },
+          { t: 4, by: 'ai', action: 'read', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['fox.png'], sent: true, chars: 180, bytes: 412000, sha256: '${'cd'.repeat(32)}', to: 'OpenAI · GPT-6 Luna', chat: 'Fox cards' }
+        ]`
+      )
+      await openFileAccess(page)
+      const log = page.locator('[data-setting-id="files.log"]')
+      const lines = log.locator('[data-log-action]')
+      await expect.poll(() => lines.count()).toBe(4)
+      // An image: its bytes, never its line's characters.
+      expect(await lines.nth(0).textContent()).toContain(
+        'Read Art › fox.png · sent to OpenAI · GPT-6 Luna in Fox cards (402 KB)'
+      )
+      expect(await lines.nth(0).textContent()).not.toContain('characters')
+      expect(await lines.nth(1).locator('[data-log-ai]').count()).toBe(1)
+      expect(await lines.nth(1).textContent()).toContain('Listed Art · not sent (Fox cards)')
+      expect(await lines.nth(2).textContent()).toContain(
+        'Read Art › notes.md · sent to OpenAI · GPT-6 Luna in Fox cards (1,234 characters)'
+      )
+      expect(await lines.nth(3).locator('[data-log-ai]').count()).toBe(0)
+      expect(await lines.nth(3).textContent()).toContain('The AI may read Art')
+      await log.getByRole('switch', { name: 'The AI only' }).click()
+      await expect.poll(() => lines.count()).toBe(3)
     } finally {
       await closePage(page)
     }

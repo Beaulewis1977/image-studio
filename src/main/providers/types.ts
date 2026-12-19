@@ -59,6 +59,12 @@ export interface ContextImage {
   tooLarge?: boolean
   /** The SHA-256 of the bytes `load` last gave (shared by copies of this object; Phase 14c keep). */
   loaded?: { sha256?: string }
+  /**
+   * An image the AI's read_file read from your folders (Phase 12b): where it
+   * is ("Art/fox.png"). Never an asset (never in the gallery); sent in its
+   * tool result only, as you saw it on its file card.
+   */
+  fromFile?: string
 }
 
 /**

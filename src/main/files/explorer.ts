@@ -64,12 +64,19 @@ import {
   type SearchHit,
   type SearchResult
 } from '@shared/files'
+import { kindsWords } from '@shared/file-tools'
 import { log } from '../core/logger'
 import { decodeText, isPdf } from '../edits/documents'
 import { inspectImage, sniffType } from '../edits/inspect'
 import type { ThumbRenderer, ThumbSize } from '../gallery/thumbs'
 import type { AccessLog, LogFilter } from './access-log'
-import { FileAccessError, isOnlineOnly, type FileGuard, type Resolved } from './guard'
+import {
+  FileAccessError,
+  isOnlineOnly,
+  oneDriveNamed,
+  type FileGuard,
+  type Resolved
+} from './guard'
 import type { FolderStore } from './store'
 
 /** Images the app previews and attaches (by their bytes). */
@@ -181,10 +188,17 @@ export class FileExplorer {
     return this.d.folders.list().find((f) => f.id === id)?.name
   }
 
-  /** A refusal: logged (what was tried, and why), and said in words. */
-  private fail(err: unknown, tried: LogTried, id?: string, names?: string[]): FileFail {
+  /** A refusal: logged (what was tried, and why; `by` the AI for its file tools), and said in words. */
+  fail(
+    err: unknown,
+    tried: LogTried,
+    id?: string,
+    names?: string[],
+    by: 'you' | 'ai' = 'you'
+  ): FileFail {
     if (err instanceof FileAccessError) {
       void this.d.log.add({
+        by,
         action: 'refused',
         tried,
         code: err.code,
@@ -195,6 +209,11 @@ export class FileExplorer {
     }
     log.warn(`File access (${tried}) failed: ${(err as Error)?.message}`)
     return { ok: false, code: 'failed', error: REFUSED.unreadable }
+  }
+
+  /** A line of the AI's file tools (Phase 12b): sent or not, never content. */
+  aiLog(e: Omit<AccessLogEntry, 't' | 'by'>): void {
+    void this.d.log.add({ ...e, by: 'ai' })
   }
 
   /**
@@ -213,7 +232,9 @@ export class FileExplorer {
       path: f.path,
       addedAt: f.addedAt,
       state: s.state,
-      ...(s.state !== 'ok' && s.code ? { problem: REFUSED[s.code] } : {})
+      ...(s.state !== 'ok' && s.code ? { problem: REFUSED[s.code] } : {}),
+      ai: this.d.folders.aiOn(f.id),
+      ...(this.d.folders.aiNote(f.id) ? { aiNote: this.d.folders.aiNote(f.id) } : {})
     }
   }
 
@@ -255,16 +276,64 @@ export class FileExplorer {
     return { ok: true, folder: { id: f.id, name: f.name }, saved: r.saved }
   }
 
+  /**
+   * Turn "The AI may read" on or off for an approved folder (Phase 12b).
+   * `saved: false` (turning it off): it's off now, but the save failed.
+   */
+  async setAi(
+    id: string,
+    on: boolean
+  ): Promise<FileResult<{ folder: FolderInfo; saved: boolean }>> {
+    try {
+      const r = await this.d.folders.setAi(id, on)
+      if (!r) return this.fail(new FileAccessError('not-approved'), 'switch', id)
+      void this.d.log.add({ action: on ? 'ai-on' : 'ai-off', folderId: id, folder: r.folder.name })
+      return { ok: true, folder: await this.info(r.folder), saved: r.saved }
+    } catch (err) {
+      // A folder in OneDrive: refused, and logged (round 1 of the review).
+      if (err instanceof FileAccessError) return this.fail(err, 'switch', id)
+      log.warn(`“The AI may read” couldn’t be saved: ${(err as Error)?.message}`)
+      return {
+        ok: false,
+        code: 'failed',
+        error: 'It couldn’t be saved, so it stays off. Try again.'
+      }
+    }
+  }
+
+  /**
+   * The AI's file tools (Phase 12b) may use this folder now: approved, with
+   * "The AI may read" on (checked before every step, like the approval's
+   * generation: turned off meanwhile, nothing more is read or returned).
+   */
+  aiAllowed(id: string): void {
+    if (!this.d.folders.aiOn(id)) throw new FileAccessError('not-for-ai')
+  }
+
   // ─── Listing and search ────────────────────────────────────────────────
 
-  /** One folder's entries (names below the approved folder; [] for itself). */
-  async list(id: string, names: string[]): Promise<FileResult<{ listing: FolderListing }>> {
+  /**
+   * One folder's entries (names below the approved folder; [] for itself).
+   * `ai`: for the AI's file tools (Phase 12b): only a folder it may read,
+   * checked at every step, and its refusals logged as the AI's.
+   */
+  async list(
+    id: string,
+    names: string[],
+    ai = false
+  ): Promise<FileResult<{ listing: FolderListing }>> {
     try {
+      if (ai) this.aiAllowed(id)
+      // Never into a folder named like OneDrive's (round 2 of the review).
+      if (ai && names.some(oneDriveNamed)) throw new FileAccessError('ai-onedrive')
       const r = await this.d.guard.resolve(id, names, 'folder')
       // The folder resolve() found (its identity), at its own real path, just
       // before it's read and again after its names and their lstat: a swap in
       // between (for a link, or another folder) drops the listing.
-      const live = (): void => this.d.guard.live(r)
+      const live = (): void => {
+        this.d.guard.live(r)
+        if (ai) this.aiAllowed(id)
+      }
       const was = identityOf(r.st)
       live()
       await sameFolder(r.path, was)
@@ -302,26 +371,38 @@ export class FileExplorer {
       live()
       return { ok: true, listing: { folderId: id, names, entries, hidden, truncated } }
     } catch (err) {
-      return this.fail(err, 'list', id, names)
+      return this.fail(err, 'list', id, names, ai ? 'ai' : 'you')
     }
   }
 
   /**
    * Names containing `query` (any letter case) in the folder and below, by
    * the same rules as a listing; never into a link. Stops at the limits; a
-   * newer search ends this one.
+   * newer search ends this one. `ai`: the AI's file tools' search (Phase
+   * 12b): only a folder it may read, checked at every step, its refusals
+   * logged as the AI's; it never ends your Files-page search, nor is ended
+   * by it (the limits bound it).
    */
   async search(
     id: string,
     names: string[],
-    query: string
+    query: string,
+    ai = false
   ): Promise<FileResult<{ result: SearchResult }>> {
-    const seq = ++this.searchSeq
+    const seq = ai ? 0 : ++this.searchSeq
+    /** A newer search of yours started (never for the AI's). */
+    const ended = (): boolean => !ai && seq !== this.searchSeq
     const q = query.trim().toLowerCase()
     if (!q) return { ok: true, result: { hits: [], stopped: false } }
     try {
+      if (ai) this.aiAllowed(id)
+      // Never in or into a folder named like OneDrive's (round 2 of the review).
+      if (ai && names.some(oneDriveNamed)) throw new FileAccessError('ai-onedrive')
       const r = await this.d.guard.resolve(id, names, 'folder')
-      const live = (): void => this.d.guard.live(r)
+      const live = (): void => {
+        this.d.guard.live(r)
+        if (ai) this.aiAllowed(id)
+      }
       // A newer search started: this one ends, and returns nothing.
       const cancelled = { ok: true as const, result: { hits: [], stopped: true, cancelled: true } }
       const started = this.now()
@@ -337,13 +418,13 @@ export class FileExplorer {
       ]
       while (queue.length && !stopped) {
         const dir = queue.shift()!
-        if (seq !== this.searchSeq) return cancelled
+        if (ended()) return cancelled
         live()
         await sameFolder(dir.path, dir.was)
         live()
         const list = await readdir(dir.path).catch(() => [] as string[])
         for (let i = 0; i < list.length; i += BATCH) {
-          if (seq !== this.searchSeq) return cancelled
+          if (ended()) return cancelled
           if (
             looked >= SEARCH_LIMITS.entries ||
             hits.length >= SEARCH_LIMITS.results ||
@@ -378,6 +459,7 @@ export class FileExplorer {
             }
             if (
               e.kind === 'folder' &&
+              !(ai && oneDriveNamed(n)) &&
               dir.level + 1 < SEARCH_LIMITS.levels &&
               at.length < MAX_LEVELS
             )
@@ -392,15 +474,15 @@ export class FileExplorer {
         live()
         await sameFolder(dir.path, dir.was)
       }
-      if (seq !== this.searchSeq) return cancelled
+      if (ended()) return cancelled
       // The approved folder itself, again: one replaced after resolve()'s
       // first look at it (the search then walked the replacement) is refused.
       await this.d.guard.sameRoot(r)
-      if (seq !== this.searchSeq) return cancelled
+      if (ended()) return cancelled
       live()
       return { ok: true, result: { hits, stopped } }
     } catch (err) {
-      return this.fail(err, 'search', id, names)
+      return this.fail(err, 'search', id, names, ai ? 'ai' : 'you')
     }
   }
 
@@ -464,6 +546,44 @@ export class FileExplorer {
       if (this.thumbBytes <= THUMB_CACHE_BYTES) break
       this.thumbs.delete(k)
       this.thumbBytes -= v.byteLength
+    }
+  }
+
+  // ─── The AI's read (Phase 12b) ─────────────────────────────────────────
+
+  /**
+   * A file's bytes for the AI's read_file: only in a folder the AI may read
+   * (checked before the read and after it), through the guard (one handle,
+   * the same file, its limit before a byte is read), never an online-only
+   * file (reading it would download it before your OK), a shortcut or a kind
+   * the AI doesn't read (`kinds`). Refusals are the AI's lines in the log.
+   * Nothing goes anywhere from here: the file card shows it first.
+   */
+  async readForAi(
+    id: string,
+    names: string[],
+    kinds: readonly FileType[]
+  ): Promise<FileResult<{ type: FileType; bytes: Uint8Array }>> {
+    try {
+      this.aiAllowed(id)
+      // Never in a folder named like OneDrive's (round 2 of the review).
+      if (names.slice(0, -1).some(oneDriveNamed)) throw new FileAccessError('ai-onedrive')
+      const r = await this.d.guard.resolve(id, names, 'file')
+      const type = fileTypeOf(names.at(-1) ?? '')
+      if (type === 'shortcut') throw new FileAccessError('shortcut')
+      if (!kinds.includes(type)) throw new FileAccessError('ai-kind', kindsWords(kinds))
+      if (isOnlineOnly(r.st)) throw new FileAccessError('online-only')
+      const max = readLimit(type)
+      if (r.st.size > BigInt(max)) throw new FileAccessError('too-large', tooLargeWords(type))
+      // Again right before the file is opened (round 1 of the review): turned
+      // off while it was looked up, and nothing is opened.
+      this.aiAllowed(id)
+      const bytes = await this.d.guard.read(r, max)
+      this.d.guard.live(r)
+      this.aiAllowed(id)
+      return { ok: true, type, bytes }
+    } catch (err) {
+      return this.fail(err, 'read', id, names, 'ai')
     }
   }
 

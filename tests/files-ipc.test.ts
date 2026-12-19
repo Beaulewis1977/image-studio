@@ -29,6 +29,8 @@ vi.mock('../src/main/ipc-guard', () => ({
 }))
 
 const { registerFilesIpc } = await import('../src/main/ipc-files')
+const { FilePreviews } = await import('../src/main/files/ai-previews')
+const previews = new FilePreviews()
 const { RPC } = await import('../src/main/phone/rpc')
 
 const ID = 'a1b2c3d4e5f60718'
@@ -50,7 +52,7 @@ const call = (name: string, ...args: unknown[]): Promise<unknown> =>
 
 function register(fixtures: boolean): void {
   handlers.clear()
-  registerFilesIpc({ explorer: explorer as never, window: () => undefined, fixtures })
+  registerFilesIpc({ explorer: explorer as never, previews, window: () => undefined, fixtures })
 }
 
 beforeEach(() => {
@@ -104,6 +106,36 @@ describe('file access’s channels', () => {
       ['thumbnail'],
       ['show']
     ])
+  })
+
+  it('“The AI may read” takes an approved folder’s id and on or off only (Phase 12b)', async () => {
+    await call('files:setAi', ID, true)
+    await call('files:setAi', ID, false)
+    for (const [id, on] of [
+      ['C:\\Users\\alex\\Pictures', true],
+      [ID, 'true'],
+      [ID, 1],
+      [ID, undefined]
+    ] as const)
+      await expect(call('files:setAi', id, on), JSON.stringify([id, on])).rejects.toThrow()
+    expect(calls.filter((c) => c.name !== 'badRequest')).toEqual([
+      { name: 'setAi', args: [ID, true] },
+      { name: 'setAi', args: [ID, false] }
+    ])
+    expect(calls.filter((c) => c.name === 'badRequest').map((c) => c.args)).toEqual(
+      Array.from({ length: 4 }, () => ['switch'])
+    )
+  })
+
+  it('a file card’s content (Phase 12b): by its card id only, while it’s held', async () => {
+    const card = '0b1c2d3e-4f50-4617-8899-aabbccddeeff'
+    expect(await call('files:aiPreview', card)).toBeNull()
+    previews.put(card, { what: 'text', text: 'hello' })
+    expect(await call('files:aiPreview', card)).toEqual({ what: 'text', text: 'hello' })
+    for (const bad of ['../x', 3, null, `${card}x`, 'C:\\x'])
+      await expect(call('files:aiPreview', bad)).rejects.toThrow()
+    previews.drop(card)
+    expect(await call('files:aiPreview', card)).toBeNull()
   })
 
   it('approve only through the folder picker, and never in fixtures mode', async () => {

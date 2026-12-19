@@ -50,6 +50,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
 import { sampleGif } from '../../src/main/fixtures/gif'
 import { checkEdit, type EditSeen } from './edits'
+import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -66,6 +67,8 @@ export interface StoredResponse {
   usageOnCancel?: 'all' | 'chat'
   /** Cancelling fails, and reading it back gives the chat's usage only (slow_lost_image). */
   lostImage?: boolean
+  /** Tests only (Phase 12b): the scripted message this reply follows, and its step. */
+  script?: { prompt: string; step: number }
   /** Cancels that fail (500) before one works (cancel_down). */
   cancelFails?: number
   /** Read-backs after a cancel that still say in progress (cancel_lag). */
@@ -184,6 +187,24 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   // The app's own "[Attached: Image 1 = img_…]" line (Phase 14b) isn't the user's words.
   const wantsImage = IMAGE_WORDS.test(prompt.replace(/\[Attached: [^\]]*\]/g, ''))
   const afterTool = endsWithToolOutput(body.input)
+  // Tests only (Phase 12b): scripted calls (tools/fake-script.ts). A chained
+  // step (previous_response_id, only tool outputs) takes the script of the
+  // response it follows, one step on.
+  const items = Array.isArray(body.input) ? (body.input as Json[]) : []
+  const lastUser = items.map((it) => it?.role === 'user').lastIndexOf(true)
+  const prev =
+    lastUser < 0 && typeof body.previous_response_id === 'string'
+      ? st.stored.get(body.previous_response_id)
+      : undefined
+  const script = prev?.script
+    ? { prompt: prev.script.prompt, step: prev.script.step + 1 }
+    : isScripted(prompt)
+      ? {
+          prompt,
+          step: stepOf(items.slice(lastUser + 1), (it) => it.type === 'function_call_output')
+        }
+      : undefined
+  const scripted = script ? scriptedCalls(script.prompt, script.step, fnNames) : []
   // Skills (Phase 14a, tests only): a message with "skill:<name>" reads that
   // skill with load_skill first (when it's offered) and makes the image in the
   // next step; with "samestep" it does both in one step (the case the app
@@ -211,7 +232,8 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     afterTool && /\bretry\b/.test(prompt) && /limits changed|^Failed:/i.test(lastOutput)
   // After the skill was read (or the image call waited for it), the image is made.
   const imageNow =
-    (wantsImage && !afterTool && (!readSkill || sameStep)) || afterSkill || afterRefusal
+    !script &&
+    ((wantsImage && !afterTool && (!readSkill || sameStep)) || afterSkill || afterRefusal)
   const events: Json[] = []
   let seq = 0
   const ev = (type: string, rest: Json = {}): void => {
@@ -233,13 +255,17 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
   let outIndex = 0
   // The prompt helper (Phase 14b, tests and fixtures only): one prompt and a Settings line.
   const helper = JSON.stringify(body.input ?? '').includes('You write one image prompt')
-  const text = helper
-    ? `A cheerful cartoon ${prompt.replace(/\[Attached: [^\]]*\]/g, '').trim() || 'frog'}: thick white outline, flat bright colours, centred, no text.\nSettings: Background → Transparent, Format → PNG`
-    : afterTool
-      ? 'Done — here it is. Want any changes?'
-      : wantsImage
-        ? `Sure, here’s ${prompt.length > 60 ? 'your image' : `“${prompt.trim()}”`}.`
-        : `You said: ${prompt.trim() || 'nothing'}. How can I help with images today?`
+  const text = script
+    ? scripted.length
+      ? 'Looking.'
+      : 'Done reading.'
+    : helper
+      ? `A cheerful cartoon ${prompt.replace(/\[Attached: [^\]]*\]/g, '').trim() || 'frog'}: thick white outline, flat bright colours, centred, no text.\nSettings: Background → Transparent, Format → PNG`
+      : afterTool
+        ? 'Done — here it is. Want any changes?'
+        : wantsImage
+          ? `Sure, here’s ${prompt.length > 60 ? 'your image' : `“${prompt.trim()}”`}.`
+          : `You said: ${prompt.trim() || 'nothing'}. How can I help with images today?`
   // The message.
   const msgId = `msg_fake${seq}`
   ev('response.output_item.added', {
@@ -473,6 +499,25 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     ev('response.output_item.done', { output_index: outIndex, item })
     output.push(item)
   }
+  // Tests only (Phase 12b): the scripted calls for this step.
+  for (const [k, c] of scripted.entries()) {
+    const item = {
+      type: 'function_call',
+      id: `fc_script${seq}_${k}`,
+      call_id: `call_script${seq}_${k}${Math.random().toString(36).slice(2, 6)}`,
+      name: c.name,
+      arguments: JSON.stringify(c.args),
+      status: 'completed'
+    }
+    // Its place in the output (the items before it, whatever they were).
+    const at = output.length
+    ev('response.output_item.added', {
+      output_index: at,
+      item: { ...item, arguments: '', status: 'in_progress' }
+    })
+    ev('response.output_item.done', { output_index: at, item })
+    output.push(item)
+  }
   const inputChars = JSON.stringify(body.input ?? '').length
   const final: Json = {
     ...base,
@@ -520,6 +565,7 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           ? 4
           : 0,
     cancelled: false,
+    ...(script ? { script } : {}),
     ...(scenario === 'cancel_down' ? { cancelFails: 3 } : {}),
     ...(scenario === 'cancel_lag' ? { lagAfterCancel: 1 } : {}),
     ...(scenario === 'cancel_done' ? { finishedAlready: true } : {}),
@@ -641,6 +687,12 @@ export async function handleResponses(
         400,
         apiErr('Invalid input_file.', 'invalid_request_error', 'invalid_value', 'input')
       )
+      return true
+    }
+    // Tests only (Phase 12b): an error that quotes what the request held.
+    const echo = echoed(b.input)
+    if (echo) {
+      json(res, 400, apiErr(`Invalid input near “${echo}”.`, 'invalid_request_error', null))
       return true
     }
     if (

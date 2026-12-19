@@ -4,6 +4,7 @@
 // short handle (img_1, img_2 …) so the chat model can say which one to edit.
 
 import type { Message } from '@shared/chat'
+import type { FileCardInfo } from '@shared/file-tools'
 import type { MessageFile } from '@shared/documents'
 import type { Asset } from '@shared/entities'
 import type { ContextFile, ContextImage, ContextItem } from '../providers/types'
@@ -11,6 +12,13 @@ import { FileUnavailable } from '../providers/context-files'
 import { imageUnavailable } from '../providers/context-images'
 import { meantWithoutLocation, sentWithoutLocation } from '../edits/inputs'
 import { cleanNote, describeInput, inputOrder } from '@shared/edits'
+
+/** A cancelled file request's words in the app's copy (the real-data check of 1.12.0). */
+const CANCELLED_WORDS: Record<FileCardInfo['tool'], string> = {
+  read: 'File read',
+  list: 'Folder listing',
+  search: 'File search'
+}
 
 export interface ImageLoader {
   /** An image's bytes, to send it as an image (never a mask or markup layer: null then). */
@@ -250,6 +258,25 @@ export function buildContext(
             ? '\n\n[This reply was cut off before it finished.]'
             : ''
       const said = m.text.trim() ? m.text + cut : m.text
+      // What it read from your folders (Phase 12b): sent in that reply only,
+      // never kept here; a line says what it was, so the model can ask again.
+      const where = (f: FileCardInfo): string =>
+        `${[f.folder, ...f.names].join('/')}${f.tool === 'read' ? '' : f.tool === 'search' ? ` (search “${f.query ?? ''}”)` : ' (listing)'}`
+      const read = (m.items ?? []).flatMap((i) =>
+        i.type === 'tool' && i.file?.sent ? [where(i.file)] : []
+      )
+      if (read.length)
+        notes.push(
+          `[Read from the user’s folders in this reply, not kept in the chat (read again if you need it): ${read.join(', ')}]`
+        )
+      // A file request you cancelled (the real-data check of 1.12.0): a line
+      // says so, with the names its card showed (never content), so a later
+      // answer knows it was you, not the model, who stopped it.
+      for (const i of m.items ?? [])
+        if (i.type === 'tool' && i.file?.cancelled && !i.file.sent)
+          notes.push(
+            `[${CANCELLED_WORDS[i.file.tool]} cancelled by the user: ${where(i.file)}; nothing was sent]`
+          )
       // A reply that only called tools (no text, nothing made) stays too (round
       // 1 of the 1.9.2 review): a provider's own note keeps its calls and their
       // results under it (Gemini's), and every provider skips its empty text.

@@ -1,6 +1,8 @@
-// PC file access, part 1 (Phase 12a, release 1.11.0): the folders you approve
-// in Settings → File access, and the Files page that browses them. Read-only,
-// and driven only by you (the AI's file tools are Phase 12b). Hard rule 9.
+// PC file access (Phase 12a, release 1.11.0): the folders you approve in
+// Settings → File access, and the Files page that browses them. Read-only.
+// Phase 12b (1.12.0) lets the chat model list, search and read the folders
+// you turn "The AI may read" on for (src/main/tools/file-tools.ts), each
+// access shown to you first. Hard rule 9.
 //
 // Pure data and functions (no Node, no DOM): the check every name starts
 // with, the key and credential names that are never listed or read, what the
@@ -70,6 +72,10 @@ export interface FolderInfo {
   state: FolderState
   /** Why it isn't ok, in words. */
   problem?: string
+  /** The AI's file tools may use it (Phase 12b; off until you turn it on). */
+  ai: boolean
+  /** Why "The AI may read" can't be on for it (a folder in OneDrive; turned off at start if it was on). */
+  aiNote?: string
 }
 
 export type EntryKind = 'folder' | 'file' | 'link' | 'shortcut'
@@ -168,19 +174,44 @@ export type FolderResult = FileResult<{ folder: FolderInfo }>
 
 // ─── The access log ──────────────────────────────────────────────────────
 
-/** What a line of the access log is about. */
-export type LogAction = 'approve' | 'remove' | 'preview' | 'attach' | 'show' | 'refused'
-/** What was tried when something was refused. */
+/**
+ * What a line of the access log is about. ai-on / ai-off: you turned "The AI
+ * may read" on or off for a folder; list, search, read: the AI's file tools
+ * (Phase 12b; `sent` says whether you chose Send).
+ */
+export type LogAction =
+  | 'approve'
+  | 'remove'
+  | 'preview'
+  | 'attach'
+  | 'show'
+  | 'refused'
+  | 'ai-on'
+  | 'ai-off'
+  | 'list'
+  | 'search'
+  | 'read'
+/** What was tried when something was refused (switch: "The AI may read"; read: the AI's read_file). */
 export type LogTried =
-  'approve' | 'remove' | 'list' | 'search' | 'thumbnail' | 'preview' | 'attach' | 'show'
+  | 'approve'
+  | 'remove'
+  | 'list'
+  | 'search'
+  | 'thumbnail'
+  | 'preview'
+  | 'attach'
+  | 'show'
+  | 'switch'
+  | 'read'
 
 /**
  * One line of the access log (file-access-log.ndjson): never a file's
- * content, never a key. `by` is always "you" in 12a (12b adds the AI).
+ * content, never a key. `by`: you (the Files page, Settings), or the AI (its
+ * file tools, Phase 12b).
  */
 export interface AccessLogEntry {
   t: number
-  by: 'you'
+  by: 'you' | 'ai'
   action: LogAction
   folderId?: string
   /** The approved folder's name. */
@@ -195,6 +226,16 @@ export interface AccessLogEntry {
   bytes?: number
   sha256?: string
   chat?: string
+  /**
+   * The AI's list, search or read (Phase 12b): true, you chose Send; false,
+   * Cancel. With what went (characters or bytes, and the SHA-256 of exactly
+   * that) and where ("OpenAI · GPT-6 Luna").
+   */
+  sent?: boolean
+  chars?: number
+  to?: string
+  /** A search's words. */
+  query?: string
 }
 
 /** What a file can be, by its name: what the page offers for it. */
@@ -360,6 +401,13 @@ export type RefusalCode =
   // The window's request itself, or Attach's own checks
   | 'bad-request'
   | 'attach-check'
+  // The AI's file tools (Phase 12b)
+  | 'not-for-ai'
+  | 'ai-limit'
+  | 'ai-request'
+  | 'online-only'
+  | 'ai-kind'
+  | 'ai-onedrive'
 
 /** The words for each refusal (some get the folder's name or the size added by the caller). */
 export const REFUSED: Record<RefusalCode, string> = {
@@ -398,5 +446,15 @@ export const REFUSED: Record<RefusalCode, string> = {
   unreadable: 'It couldn’t be read.',
   'bad-request':
     'The request wasn’t one File access takes (an approved folder’s id, names below it, a preview’s SHA-256), so nothing was done.',
-  'attach-check': 'Attach’s own checks refused it (its kind, size or content).'
+  'attach-check': 'Attach’s own checks refused it (its kind, size or content).',
+  'not-for-ai':
+    'The AI may not read that folder: only folders with “The AI may read” on (Settings → File access).',
+  'ai-limit': 'This reply has reached the file limit (what it may read in one reply).',
+  'ai-request':
+    'The chat model’s request wasn’t one the file tools take (a folder it may read, names below it), so nothing was read.',
+  'online-only':
+    'This file is probably online-only (OneDrive): reading it would download it, so the AI doesn’t read it. Make it available on this PC first.',
+  'ai-kind': 'The AI can read text files only.',
+  'ai-onedrive':
+    'The AI can’t read a folder in OneDrive, one holding it or one named like it: a small file there may be online-only, and the app can’t tell without downloading it. Copy the files to a folder outside OneDrive and approve that one.'
 }

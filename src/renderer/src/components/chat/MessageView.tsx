@@ -9,12 +9,15 @@ import {
   AlertTriangle,
   Clapperboard,
   Copy,
+  FileText,
+  FolderOpen,
   GitBranch,
   ImagePlus,
   Info,
   Loader2,
   Pencil,
   RefreshCw,
+  Search,
   Sparkles,
   Square,
   Wrench
@@ -42,6 +45,7 @@ import { ImageActionDialog } from '../edit/ImageActionDialog'
 import { useCardGuard } from '@/lib/card-guard'
 import { Markdown } from './Markdown'
 import { PromptCard } from './PromptCard'
+import { FileCardBody } from './FileCard'
 
 const run = (p: Promise<unknown>): void => {
   p.catch((e: unknown) => toast.error('Didn’t work', { description: errorMessage(e) }))
@@ -71,6 +75,12 @@ function ToolCardIcon({ item }: { item: ReplyTool }) {
       return <Clapperboard className={c} />
     case 'sparkles':
       return <Sparkles className={c} />
+    case 'folder-open':
+      return <FolderOpen className={c} />
+    case 'search':
+      return <Search className={c} />
+    case 'file-text':
+      return <FileText className={c} />
     default:
       return <Wrench className={c} />
   }
@@ -141,7 +151,7 @@ function ToolCard({
               )}
             </span>
           )}
-          {item.status === 'waiting' && 'Waiting for your OK'}
+          {item.status === 'waiting' && (item.file ? 'Waiting for you' : 'Waiting for your OK')}
           {item.status === 'done' && 'Done'}
           {item.status === 'refused' && 'Not done'}
           {item.status === 'cancelled' && 'Stopped'}
@@ -187,7 +197,9 @@ function ToolCard({
           {item.error.title}: {item.error.message}
         </div>
       )}
-      {item.status === 'waiting' && item.confirm && (
+      {/* A file tool's card (Phase 12b): what would be sent, with Send and Cancel. */}
+      {item.file && <FileCardBody item={item} sessionId={sessionId} messageId={messageId} />}
+      {item.status === 'waiting' && item.confirm && item.confirm.reason !== 'file' && (
         <div
           className="mt-2 flex items-center gap-2 rounded-lg bg-warning-soft px-2.5 py-2"
           data-tool-confirm={approval ? 'approval' : 'cost'}

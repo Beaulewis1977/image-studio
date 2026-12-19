@@ -42,6 +42,8 @@ export function imageUnavailable(handle: string): ProviderError {
 
 /** "[Image img_2 that you made (animated GIF, 3 frames, 0.6 s, 1024×640): “prompt”]" */
 export function imageLine(img: ContextImage, who: 'you' | 'the user'): string {
+  // Read from your folders by read_file (Phase 12b): where it's from, never "made".
+  if (img.fromFile) return `[Image from the user’s file ${img.fromFile}]`
   const facts = [img.facts, img.tooLarge ? 'too large to send as a picture' : '']
     .filter(Boolean)
     .join('; ')

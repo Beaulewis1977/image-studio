@@ -2,8 +2,9 @@
 // folder, one line per event. What it records: a folder approved or removed,
 // a preview shown, a file attached (its size, SHA-256 and the chat it went
 // to), Show in folder, and every refusal (what was tried and why). Never a
-// file's content, never a key. Listings, searches and thumbnails aren't
-// recorded (only names and pictures on your own screen).
+// file's content, never a key. Your own listings, searches and thumbnails
+// aren't recorded (only names and pictures on your own screen). "The AI may
+// read" turned on or off is recorded too (Phase 12b).
 //
 // Kept 90 days and at most 10,000 lines: trimmed when the app starts, and
 // whenever a line would pass 10,000 (down to 9,500, so a burst of lines
@@ -22,7 +23,19 @@ export const FILE_ACCESS_LOG = 'file-access-log.ndjson'
 const DAY = 24 * 60 * 60 * 1000
 /** A line that would pass LOG_MAX_LINES trims the log to this many fewer. */
 const ROOM = 500
-const ACTIONS: readonly LogAction[] = ['approve', 'remove', 'preview', 'attach', 'show', 'refused']
+const ACTIONS: readonly LogAction[] = [
+  'approve',
+  'remove',
+  'preview',
+  'attach',
+  'show',
+  'refused',
+  'ai-on',
+  'ai-off',
+  'list',
+  'search',
+  'read'
+]
 
 /** A line read back: only the shape the app writes. */
 function valid(r: unknown): r is AccessLogEntry {
@@ -32,7 +45,7 @@ function valid(r: unknown): r is AccessLogEntry {
     typeof e === 'object' &&
     typeof e.t === 'number' &&
     Number.isFinite(e.t) &&
-    e.by === 'you' &&
+    (e.by === 'you' || e.by === 'ai') &&
     ACTIONS.includes(e.action as LogAction)
   )
 }
@@ -40,6 +53,8 @@ function valid(r: unknown): r is AccessLogEntry {
 export interface LogFilter {
   folderId?: string
   refusedOnly?: boolean
+  /** The AI's lines only (its file tools, Phase 12b). */
+  aiOnly?: boolean
   /** Newest first, at most this many (default 500). */
   limit?: number
 }
@@ -62,9 +77,13 @@ export class AccessLog {
     return run
   }
 
-  /** Add a line. Never throws: a line that can't be written is said so in the app's log. */
-  add(e: Omit<AccessLogEntry, 't' | 'by'>): Promise<void> {
-    const entry: AccessLogEntry = { t: this.now(), by: 'you', ...e }
+  /**
+   * Add a line (`by`: you unless said; the AI's file tools say so). Never
+   * throws: a line that can't be written is said so in the app's log.
+   */
+  add(e: Omit<AccessLogEntry, 't' | 'by'> & { by?: AccessLogEntry['by'] }): Promise<void> {
+    const { by = 'you', ...rest } = e
+    const entry: AccessLogEntry = { t: this.now(), by, ...rest }
     return this.serial(async () => {
       // Never past 10,000 lines: not counted yet, or full, trims first (a trim
       // that fails is said so; the line is still written).
@@ -113,6 +132,7 @@ export class AccessLog {
       if (!valid(r) || r.t < from) continue
       if (f.folderId && r.folderId !== f.folderId) continue
       if (f.refusedOnly && r.action !== 'refused') continue
+      if (f.aiOnly && r.by !== 'ai') continue
       out.push(r)
     }
     return out

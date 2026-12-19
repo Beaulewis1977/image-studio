@@ -1,7 +1,8 @@
 // "What was sent" (Phase 14a): the words the panel and Copy details use.
 
 import type { Asset } from '@shared/entities'
-import type { SentRef, SentSkill } from '@shared/sent'
+import type { SentRead, SentRef, SentSkill } from '@shared/sent'
+import { formatBytes } from '@shared/format'
 import { formatCost } from './cost'
 import { PURPOSE_LABEL } from '@shared/edits'
 import { optionValueLabel } from '@shared/options'
@@ -67,6 +68,27 @@ export function sentUses(a: Asset): SentRef[] {
   })
 }
 
+/**
+ * What the AI read from your folders and you sent (Phase 12b), in words:
+ * "Art › brief.md · 12,345 characters · step 1 · SHA-256 1a2b…". Never its content.
+ */
+export function readWords(r: SentRead): string {
+  const where = [r.folder, ...r.names].join(' › ')
+  const what =
+    r.tool === 'list'
+      ? 'its names'
+      : r.tool === 'search'
+        ? `a search for “${r.query ?? ''}”`
+        : r.what === 'image'
+          ? 'an image'
+          : 'text'
+  const size =
+    r.bytes !== undefined
+      ? formatBytes(r.bytes)
+      : `${(r.chars ?? 0).toLocaleString('en-US')} characters`
+  return `${where} · ${what}, ${size} · read in ${stepWord(r.step)} · SHA-256 ${r.sha256.slice(0, 12)}…`
+}
+
 /** Plain-text details (Copy details): never keys, never paths. */
 export function sentDetails(a: Asset): string {
   const s = a.sent
@@ -115,6 +137,9 @@ export function sentDetails(a: Asset): string {
             ? [
                 `Files: ${s.reply.files.map((f) => `${f.name} (${f.kind}, ${f.bytes} bytes)`).join(', ')}`
               ]
+            : []),
+          ...(s.reply.reads?.length
+            ? [`Read from your folders: ${s.reply.reads.map(readWords).join('; ')}`]
             : [])
         ]
       : []),

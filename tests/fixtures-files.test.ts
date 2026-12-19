@@ -42,6 +42,8 @@ describe('fixtures mode’s sample folders', () => {
       [NOTES_ID, 'Notes']
     ])
     for (const f of s.store.list()) expect((await guard.status(f)).state).toBe('ok')
+    // Phase 12b: the AI may read Notes; Art stays off.
+    expect(s.store.aiFolders().map((f) => f.id)).toEqual([NOTES_ID])
     // The key file is there, but never readable through the guard.
     await expect(guard.resolve(ART_ID, ['.env'], 'file')).rejects.toThrow(/never shown or read/)
     await expect(guard.resolve(ART_ID, ['Shared'], 'folder')).rejects.toThrow(/aren’t followed/)

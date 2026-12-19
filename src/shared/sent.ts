@@ -32,6 +32,25 @@ export interface SentFile {
   sha256?: string
 }
 
+/**
+ * Something the AI read from your folders and you chose to Send (Phase
+ * 12b): where it was, what it was and the SHA-256 of exactly what went,
+ * never its content.
+ */
+export interface SentRead {
+  tool: 'list' | 'search' | 'read'
+  /** The folder's name as the chat model knew it, and the names below it. */
+  folder: string
+  names: string[]
+  query?: string
+  what: 'names' | 'text' | 'image'
+  chars?: number
+  bytes?: number
+  sha256: string
+  /** The reply's step whose request asked for it (what it read goes in the next one). */
+  step: number
+}
+
 /** Where an image's file name came from. */
 export type NameFrom = 'box' | 'model' | 'fallback'
 
@@ -44,6 +63,8 @@ export interface ReplySent {
   /** Skills read with load_skill, in order. */
   loaded?: SentSkill[]
   files?: SentFile[]
+  /** What the AI read from your folders and you sent (Phase 12b), in order. */
+  reads?: SentRead[]
 }
 
 /** An attached image's use and note as you gave them (Phase 14b). */
