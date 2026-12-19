@@ -55,7 +55,7 @@ import {
 import type { Cost } from '@shared/providers/types'
 import { formatBytes } from '@shared/format'
 import { isLargeImage } from '@shared/edits'
-import { decodeText } from '../edits/documents'
+import { decodeText, isPdf } from '../edits/documents'
 import { inspectImage, sniffType } from '../edits/inspect'
 import { removeLocation } from '../edits/location'
 import type { ContextImage } from '../providers/types'
@@ -631,6 +631,17 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
           card: { summary: where }
         }
       if (r.type === 'image') return readImage(ctx, t.folder, t.names, where, r.bytes)
+      // A PDF under a text name (round 2 of the review): by its bytes, never
+      // read as text (the rule is no PDFs, whatever the file is called).
+      if (isPdf(r.bytes))
+        return refuse(
+          'read',
+          'ai-kind',
+          'This file is a PDF (whatever its name says): the AI doesn’t read PDFs. Attach it yourself to discuss it.',
+          { summary: where },
+          t.folder.id,
+          t.names
+        )
       let whole: string
       try {
         whole = decodeText(r.bytes)

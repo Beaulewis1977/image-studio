@@ -1460,6 +1460,23 @@ describe('read_file: images, where the chat model and its provider take them; ne
     expect((await lines(e)).filter((l) => l.action === 'read')).toEqual([])
   })
 
+  it('a PDF under a text name is refused by its bytes, never read as text (round 2 of the review)', async () => {
+    const e = await setup('pdf-named-text')
+    const bytes = pdf(2)
+    await writeFile(join(e.art, 'brief.txt'), bytes)
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(s.id, e.h.draft(read('brief.txt')))
+    const done = reply(await e.h.idle(s.id))
+    expect(cards(done)).toHaveLength(1)
+    expect(cards(done)[0]).toMatchObject({ status: 'refused' })
+    expect(cards(done)[0].note).toMatch(/is a PDF/)
+    expect(cards(done)[0].file).toBeUndefined()
+    expect(e.previews.size()).toBe(0)
+    expect(outputs(posts(e.h).at(-1)!)).toEqual([FILE_REFUSED_TELL])
+    expect(JSON.stringify(posts(e.h))).not.toContain('%PDF')
+    expect((await lines(e)).at(0)).toMatchObject({ by: 'ai', action: 'refused', code: 'ai-kind' })
+  })
+
   it('refused: a GIF, over 15 MB, over 40 MP, and an image or a PDF with a custom endpoint (text only)', async () => {
     const e = await setup('media-refused', { endpoint: true })
     await writeFile(join(e.art, 'loop.gif'), sampleGif('loop'))
