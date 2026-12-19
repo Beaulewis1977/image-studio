@@ -24,8 +24,12 @@ fixtures-mode path masking (src/main/fixtures/display.ts), the app shell
 slot, command palette, shortcuts sheet, ui/ components) and the Settings page
 framework (src/shared/settings-registry.ts, src/renderer/src/lib/settings-*.ts,
 src/renderer/src/components/settings/page.tsx and SettingsMenu.tsx,
-src/renderer/src/views/SettingsView.tsx), the screenshot and icon scripts.
-Phase 6 adds the phone companion: pairing and devices, the rate limiter,
+src/renderer/src/views/SettingsView.tsx), the screenshot and icon scripts,
+the main window's setup (src/main/index.ts), NDJSON appends
+(src/main/core/ndjson.ts), the Markdown view for replies
+(src/renderer/src/components/chat/Markdown.tsx), the structure of the style
+tokens (src/renderer/src/styles.css) and of the gallery performance script
+(scripts/perf-gallery.mjs). Phase 6 adds the phone companion: pairing and devices, the rate limiter,
 host checks, the Tailscale client, Web Push and the web files allow-list
 (src/main/phone/*, src/shared/phone.ts, src/main/core/which.ts), the phone
 server, the phone web app's transport, shell and pairing screen, the service
