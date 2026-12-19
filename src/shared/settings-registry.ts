@@ -133,7 +133,7 @@ export const SECTIONS: SectionDef[] = [
     id: 'files',
     title: 'File access',
     description:
-      'Folders on this PC the app may read, for the Files page: read-only, never written to, and never on the phone. The AI can’t use them yet.',
+      'Folders on this PC the app may read, for the Files page: read-only, never written to, and never on the phone. The AI may read only the folders with “The AI may read” on, and every list, search or read asks you on the PC first.',
     icon: 'folder-lock',
     subsections: [
       { id: 'files-folders', title: 'Approved folders' },
