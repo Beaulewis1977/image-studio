@@ -1564,8 +1564,8 @@ Small fixes after 1.8.0. No new dependencies, hosts or settings.
 ## 1.8.0: Batch from spreadsheet (Phase 15)
 
 One image per row of a CSV, all the same style and size, made with OpenAI's
-Batch API (half price, finished within 24 hours): about 100,000 recipe images
-for a recipe web app, a chunk at a time. Checked on 2026-12-04 against
+Batch API (half price, within a 24-hour window; unfinished requests expire):
+about 100,000 recipe images for a recipe web app, a chunk at a time. Checked on 2026-12-04 against
 OpenAI's Batch guide, the Batches and Files references, the image generation
 guide and the Images references, the pricing page, the content provenance
 guide and the API credits page (details in `docs/batch-spreadsheet.md`). This
