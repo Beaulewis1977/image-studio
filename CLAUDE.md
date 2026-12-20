@@ -6,7 +6,7 @@ A Windows desktop app for generating and editing images (and later animated imag
 - **more than one AI provider**, each with its own API key, behind one provider interface (see Providers): OpenAI and Google Gemini, then custom endpoints I add myself (Phase 10a); later, when funded, Atlas Cloud (Kling, Seedance, Seedream and many other image/video models). Microsoft Foundry (Microsoft's MAI models) is not planned for now, and Runway is dropped (its terms allow training on inputs and outputs);
 - usable from my phone over Tailscale.
 
-Billing goes through my **API keys**: OpenAI first, Gemini from Phase 9a, custom endpoints from Phase 10a. So OpenAI image generation uses my monthly OpenAI API credit, not my ChatGPT plan. Using my ChatGPT and Gemini subscriptions gets researched in Phase 13 and is built only if the providers' terms allow it. API keys stay the main path.
+Billing goes through **API keys**: OpenAI first, Gemini from Phase 9a, custom endpoints from Phase 10a. So OpenAI image generation is billed to the OpenAI API account (and the monthly API credit some ChatGPT plans include), not to a ChatGPT plan's own usage. Using ChatGPT and Gemini subscriptions instead gets researched in Phase 13 and is built only if the providers' terms allow it. API keys stay the main path.
 
 Repo: https://github.com/Beaulewis1977/image-studio · Platform: **Windows 10/11** · Owner: Beau Lewis
 
@@ -294,19 +294,19 @@ Make it feel like generating images in ChatGPT.
   - Show the cost per image, message, session, project, day and month, per provider and in total.
 - **Per provider:** each provider has its own optional credit (balance + renewal day) and budget. There's also an optional overall monthly budget across all providers. Anything a credit doesn't cover is labelled **"billed to card"**.
 - **Monthly OpenAI API credit:**
-  - My plan includes a monthly API credit. It renews each billing period, doesn't roll over, and the first period may be prorated.
+  - Some ChatGPT plans include a monthly API credit. It renews each billing period, doesn't roll over, and the first period may be prorated.
   - In Settings I enter the current balance and the renewal day.
   - Show remaining credit, spend this period, burn rate and "lasts until renewal?".
   - Optionally, with an **OpenAI Admin API key**, pull actual spend from the official Costs API (read-only) for accuracy, plus a "Match my balance" correction from the Billing page.
   - There's no official API for the remaining balance, so don't scrape the website.
-- **Gemini (Phase 9a):** use a paid-tier key only (on the free tier Google uses prompts and images to improve its products). Google AI Pro includes a **$10/month** Google Developer Program credit claimed in AI Studio; each monthly grant lasts 12 months, so unused credit carries over. There's no API for the balance (AI Studio's Billing page only), so I enter it like the OpenAI credit. Past the credit, Gemini spend is **"billed to card"** (my Prepay balance). Checked 2026-11-24: aistudio.google.com/docs/google-ai-plans and /docs/billing.
+- **Gemini (Phase 9a):** use a paid-tier key only (on the free tier Google uses prompts and images to improve its products). Google AI Pro includes a **$10/month** Google Developer Program credit claimed in AI Studio; each monthly grant lasts 12 months, so unused credit carries over. There's no API for the balance (AI Studio's Billing page only), so it's entered by hand like the OpenAI credit. Past the credit, Gemini spend is **"billed to card"** (the Prepay balance). Checked 2026-11-24: aistudio.google.com/docs/google-ai-plans and /docs/billing.
 - **Custom endpoints (Phase 10a), later Atlas Cloud:** check how each one bills (prepaid credits, card). Where I've prepaid, I can enter the balance in Settings like the OpenAI credit; otherwise it's **"billed to card"**. Use a provider's official balance or usage API if it has one (read-only), never scrape websites.
 - **Batch budget (Phase 15):** its own monthly budget (calendar month, $25, always on and always a hard stop: only the amount changes) for batch spending, on top of the OpenAI and overall budgets (it counts toward both). It isn't counted or blocked by the daily cap. A chunk can't be sent over any hard stop (no override); the estimate says which budget blocks it (batch, OpenAI or overall).
 - **Budget guard:**
   - Settings: a monthly budget (per provider and overall), a per-request warning threshold, and a hard stop option.
   - Warn at 75% and 90%. Above the hard limit, block generation unless I confirm.
   - The phone can't override a hard stop.
-- **What each credit covers:** show which products count against each credit (per the provider's terms; OpenAI images are covered by my OpenAI credit). If a feature isn't covered, label it **"billed to card"** and confirm before running.
+- **What each credit covers:** show which products count against each credit (per the provider's terms; OpenAI images are covered by the OpenAI API credit). If a feature isn't covered, label it **"billed to card"** and confirm before running.
 
 ---
 
@@ -511,5 +511,5 @@ Add-ons (MCP servers, skills, plugins): see [docs/future-addons.md](docs/future-
 **Later (not scheduled):**
 - **Genie** (Google's real-time interactive worlds, Genie 4 on the Interactions API). Research it (models, prices, terms, how a world is streamed and saved) and plan it as its own phase when I ask.
 - Local chat models as custom endpoints; a Claude custom-endpoint test.
-- Local ComfyUI images through my own local model manager app; local edits and video as their own phases.
+- Local ComfyUI images (through a local model manager); local edits and video as their own phases.
 - Upscale as a standalone PC-only button.

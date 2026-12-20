@@ -5,11 +5,11 @@ Written 2026-11-19. Re-check every outside fact (formats, APIs, prices) when the
 
 ## Why this exists
 
-Image Studio's main job stays the same: image generation and editing on my OpenAI API key, so it uses my monthly API credit. Codex-desktop-style agent features are **not** a goal for 1.0.
+Image Studio's main job stays the same: image generation and editing on an OpenAI API key, billed to that API account (and the monthly API credit some ChatGPT plans include). Codex-desktop-style agent features are **not** a goal for 1.0.
 
 After 1.0 is done and working well, I want to add a library of **add-ons** that I can install with one click:
 
-- **MCP servers**, e.g. my Photoshop, Illustrator and Blender servers, so a chat can make an image and then work on it in those apps;
+- **MCP servers**, e.g. Photoshop, Illustrator or Blender servers, so a chat can make an image and then work on it in those apps;
 - **skills**, in the standard `SKILL.md` folder format that Codex and Claude also use;
 - **plugins**, bundles of skills, MCP servers and settings.
 
@@ -45,7 +45,7 @@ The base is solid:
 What's still image-only:
 
 1. **Hard-coded tools.** `src/main/chat/tools.ts` defines exactly `create_image`, `edit_image` and `create_video`. `parseArgs` only knows prompt/count/image ids, and `runTool` in `service.ts` (2,900 lines) is all image logic.
-2. **The modes can't be combined.** The chat runs in `'native'` (OpenAI's built-in image tool, with **no** function tools), `'tools'` (the app's tools only) or `'none'`. With my default all-OpenAI setup, no app tools can be offered.
+2. **The modes can't be combined.** The chat runs in `'native'` (OpenAI's built-in image tool, with **no** function tools), `'tools'` (the app's tools only) or `'none'`. With the default all-OpenAI setup (an OpenAI chat model and an OpenAI image model), no app tools can be offered.
 3. **`max_tool_calls: 1`.** This is sent whenever the built-in image tool is on, so the estimate covers one image. Hosted tools like web search would share that one call.
 4. **The capability map is image-only.** `ChatCaps` only has `functionTools` and `imageInput`. There's nothing for hosted tools (web search, code sandbox, hosted shell, MCP).
 5. **The cards are image-only.** `MessageView.tsx` has a label and icon for the three image tools only.
@@ -107,7 +107,7 @@ The order is suggested and gets decided after 1.0. These phases may also be inte
 - what kind of add-on it is (MCP server, skill, plugin) and, for a plugin, everything inside it;
 - what it says it can do: its tools as declared in its manifest. The live tool list is only known after the server first starts, and every tool starts **off** until I turn it on;
 - where it connects (hosts), whether it runs as a program on my PC, and whether it needs a key or sign-in;
-- cost: covered by my OpenAI credit, "billed to card" or "third-party", or unknown;
+- cost: covered by the OpenAI API credit, "billed to card" or "third-party", or unknown;
 - the approval setting it will start with (**ask for changes**).
 
 **Storage:**
@@ -129,14 +129,14 @@ The order is suggested and gets decided after 1.0. These phases may also be inte
 
   Add both to the price table with their units.
 
-- **Check** whether my monthly API credit covers these tools (images are covered; Codex on an API key is not). Anything not covered is labelled "billed to card".
+- **Check** whether OpenAI's monthly API credit covers these tools (images are covered; Codex on an API key is not). Anything not covered is labelled "billed to card".
 - These work only with OpenAI chat models. Gemini's versions come with Phase 9, through the capability map.
 
 ### Add-ons C: MCP servers
 
 **How the app connects:** the app is the MCP client itself, through the official MCP TypeScript SDK. Check that it's pure JavaScript (hard rule 5) and use the latest stable version.
 
-- **Local servers** (stdio) run as separate programs on my PC. Examples: Photoshop, Illustrator, Blender.
+- **Local servers** (stdio) run as separate programs on the PC. Examples: Photoshop, Illustrator, Blender.
 - **Remote servers** (Streamable HTTP over HTTPS) each have their host added to the allow-list for that add-on only.
 - Their tools join the tool registry, so they work with **every** chat provider (OpenAI, Gemini, custom endpoints), not only OpenAI.
 - OpenAI also has a hosted remote MCP tool, where OpenAI's servers call the MCP server. It needs a public URL or OpenAI's Secure MCP Tunnel, so it doesn't fit local servers like Photoshop. Keep it as an option only for remote servers, decided later.
@@ -146,7 +146,7 @@ The order is suggested and gets decided after 1.0. These phases may also be inte
 - **MCP Bundles (`.mcpb`):** a ZIP with the server and a `manifest.json`, the format made for one-click installs in desktop apps. Node-based bundles could run on Electron's built-in Node; verify this works, and how, in Electron's current docs. Python-based bundles need Python or `uv`: show "needs Python" and leave them out of the first version.
 - **Registry entries** (`server.json`): these point to an npm, PyPI, OCI or MCPB package, or to a remote URL. The first version supports remote URLs and `.mcpb`; npm and Python packages come later if needed.
 - **Manual config:** command, arguments and environment (secrets masked and stored with `safeStorage`), or a URL.
-- **Import from my other apps:** a one-click "Import" that reads the MCP server list from Claude desktop's or Codex's config, so the Photoshop, Illustrator and Blender servers already on my PC show up.
+- **Import from other apps:** a one-click "Import" that reads the MCP server list from Claude desktop's or Codex's config, so servers already set up there show up.
   - Copy only the command, arguments and URL. Show any environment values masked and ask before copying them.
   - Never read those apps' sign-in tokens (hard rule 3).
 
@@ -235,8 +235,8 @@ None of these are made now. Each needs my OK when its phase is planned.
 
 ## Open questions for later
 
-- Does my monthly OpenAI API credit cover web search, containers and hosted shell?
-- Do Adobe and Blender publish installable MCP servers (`.mcpb` or registry entries), or do I keep importing my existing ones?
+- Does OpenAI's monthly API credit cover web search, containers and hosted shell?
+- Do Adobe and Blender publish installable MCP servers (`.mcpb` or registry entries), or are servers imported from other apps' configs?
 - Which online MCP marketplace(s) to offer, and their terms?
 - Can Image Studio read OpenAI's public plugin directory, or only marketplaces I add by repo?
 - Local command running (needed for skill scripts and some plugins): build it, embed the Codex SDK, or skip it?
