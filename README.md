@@ -45,6 +45,7 @@ Anyone can use it with their own keys; you don't need a subscription or a credit
 - [Developing](#developing)
 - [Contributing](#contributing)
 - [License and notices](#license-and-notices)
+- [Author and support](#author-and-support)
 
 ## What it does
 
@@ -387,3 +388,23 @@ Bug reports are welcome: open an issue with the app version (**Settings → Adva
 [MIT](LICENSE), copyright © 2026 Beau Lewis.
 
 Parts are adapted from the author's [Claude Session Dashboard](https://github.com/Beaulewis1977/claude-session-dashboard) (MIT). Those parts, Electron and every open-source package bundled into the app (its code, styles and the Inter and JetBrains Mono fonts) are listed with their licenses in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES), which is installed with the app as `THIRD_PARTY_NOTICES.txt`. Electron's and Chromium's own license files (`LICENSE.electron.txt`, `LICENSES.chromium.html`) are installed next to it. ffmpeg isn't bundled: it's downloaded only if you agree (an LGPL v3 build, with its own license files) or you use your own.
+
+## Author and support
+
+**Designed and built by Beau Lewis**
+📧 [BLewisxx@gmail.com](mailto:BLewisxx@gmail.com)
+
+If Image Studio helps you and you'd like to support more projects like this, any
+contribution is hugely appreciated and goes directly toward building more tools that help real
+people:
+
+<p align="left">
+  <a href="https://venmo.com/u/beauintulsa"><img src="https://img.shields.io/badge/Venmo-%40beauintulsa-3D95CE?logo=venmo&logoColor=white&style=for-the-badge" alt="Venmo @beauintulsa" /></a>
+  &nbsp;
+  <a href="https://ko-fi.com/beaulewis"><img src="https://img.shields.io/badge/Ko--fi-%2Fbeaulewis-FF5E5B?logo=ko-fi&logoColor=white&style=for-the-badge" alt="Ko-fi /beaulewis" /></a>
+</p>
+
+- **Venmo:** [@beauintulsa](https://venmo.com/u/beauintulsa)
+- **Ko-fi:** [ko-fi.com/beaulewis](https://ko-fi.com/beaulewis)
+
+Thank you for checking out Image Studio. 💚
