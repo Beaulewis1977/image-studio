@@ -18,7 +18,8 @@ tests/temp-global-setup.ts), atomic JSON writes and the write guard
 (src/main/core/json-store.ts, src/main/core/safe-paths.ts), the IPC guard
 and app-page check (src/main/ipc-guard.ts, src/main/core/app-url.ts,
 src/main/outgoing.ts), the safeStorage key storage pattern and the
-allow-listed fetcher (src/main/services/secrets.ts, src/main/openai/http.ts),
+allow-listed fetcher (src/main/services/secrets.ts, src/main/net/http.ts),
+the structure of the provider registry (src/main/providers/registry.ts),
 fixtures-mode path masking (src/main/fixtures/display.ts), the app shell
 (Back / Forward history and navigation, hotkeys, theme, title bar, sidebar
 slot, command palette, shortcuts sheet, ui/ components) and the Settings page

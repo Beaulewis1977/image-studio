@@ -40,6 +40,6 @@ Anything that breaks a promise below, for example:
 - **Folder swaps:** without native code, the folder guard can't stop a program already running on the PC from swapping a folder for a link (or another folder) and back while it's being read. Every lasting change is caught, and an attach is always tied to the SHA-256 of what its preview showed.
 - **Prompt injection** can't be fully prevented: a file's text can make a chat model say something wrong or ask for more. Every file read, image or video it asks for still has its own card and goes through your limits.
 - **Key and credential files** are recognized by their names only (`.env`, `id_rsa`, `*.pem`, `.ssh`, `.git`…). A secret in a file with an ordinary name shows on its card like any text: press Cancel.
-- **The app isn't code-signed**, so Windows SmartScreen warns about it. Check each download's SHA-256 against its release notes.
+- **The app isn't code-signed**, so Windows SmartScreen may warn about it. Check each download's SHA-256 against its release notes.
 
 More detail is in each release's Known limits in [CHANGELOG.md](CHANGELOG.md).
