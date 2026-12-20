@@ -8,8 +8,15 @@ A Windows desktop app for making and editing images (and short videos) with AI, 
 - **No account, no server, no telemetry.** Everything stays on your PC except what you send to the providers you choose ([privacy](PRIVACY.md)).
 - Image Studio is a personal project. It isn't affiliated with or endorsed by OpenAI, Google or Tailscale; their names are trademarks of their owners.
 
+## Why I made this
+
+I'm an OpenAI and Anthropic user, and both now include a monthly API credit with the plans I pay for ($100 a month each: [OpenAI](https://developers.openai.com/api/docs/guides/chatgpt-api-credits) and [Anthropic](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans), checked 2026-12-20). I wanted a way to actually use that credit, so I built Image Studio: one desktop app where I can make and edit every kind of image, chat with the models, make short videos, and even run thousands of images at half price through OpenAI's Batch API from a spreadsheet. It all runs on my own API keys, with budgets and limits so nothing surprises me.
+
+Anyone can use it with their own keys; you don't need a subscription or a credit. Today it works with OpenAI, Google Gemini and OpenAI-compatible servers. A Claude API connector is coming in the next version (for chat: Anthropic's API doesn't make images).
+
 ## Contents
 
+- [Why I made this](#why-i-made-this)
 - [What it does](#what-it-does)
 - [Getting started](#getting-started)
   - [Install](#install)
