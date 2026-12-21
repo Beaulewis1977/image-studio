@@ -2,7 +2,9 @@
 
 Instructions for AI coding agents working in this repo. The full build spec
 and the hard rules (files, keys, network, spending, git) are in
-[CLAUDE.md](CLAUDE.md); follow them too.
+[CLAUDE.md](CLAUDE.md); follow them too. If `CLAUDE.local.md` exists (the
+owner's local notes: personal details such as local paths, plans and other
+apps; git-ignored, never committed), read it too.
 
 ## PR and CI workflow
 

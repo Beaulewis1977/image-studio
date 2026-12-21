@@ -35,7 +35,7 @@ export const BATCH_COLUMNS = [
 export type BatchColumn = (typeof BATCH_COLUMNS)[number]
 export type ColumnMap = Record<BatchColumn, string>
 
-/** The default prompt template (from the Recipe Slot brief, 2026-12-04). */
+/** The default prompt template (from the recipe batch brief, 2026-12-04). */
 export const DEFAULT_TEMPLATE =
   'A sharp, realistic landscape photograph of the finished dish: {title}. ' +
   '{visual_description} It contains only: {ingredient_names}. ' +

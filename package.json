@@ -4,6 +4,7 @@
   "version": "1.12.0",
   "description": "Generate and edit images with the OpenAI API, organized into projects and chat sessions.",
   "author": "Beau Lewis",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",

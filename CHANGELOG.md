@@ -3,6 +3,55 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## Unreleased: ready to go public (docs only)
+
+The repository gets a license, a security policy, a privacy note and a fresh
+README, ready to be made public. The app itself doesn't change (no new
+version).
+
+### Added
+
+- `LICENSE`: MIT (package.json says so too).
+- `SECURITY.md`: how to report a problem privately, what counts, how keys
+  and data are handled, and the known limits.
+- `PRIVACY.md`: every host the app talks to and what goes there; what
+  OpenAI and Google keep (quoted from their pages, checked 2026-12-19, with
+  links); what stays on your PC and in backups.
+
+### Changed
+
+- README: a full refresh through 1.12.0. Getting started (install, adding
+  keys, what each provider costs and where to check, every price, plan and
+  credit with its link and date; trying it without a key), the AI's file
+  tools, the safety model in plain words, Contributing ("bug reports
+  welcome; pull requests only after an issue") and the license, with fresh
+  screenshots: new ones of the Files page, File access, a file card, custom
+  endpoints, the Model manager, the Create picker's Video tab, the Batch page
+  and print guides.
+- `npm run screenshots` runs the app and the phone's browser at UTC and
+  refuses a shot that would show this PC's time zone (Billing's settings
+  name it); it takes the new shots (the file card as a close-up), and uses
+  another local port for the phone shots when the installed app's phone
+  access holds the usual one.
+- THIRD_PARTY_NOTICES names five more files adapted from Claude Session
+  Dashboard (each already said so in its header).
+- The owner's personal details (a local path, plans and credits, other
+  apps) moved out of CLAUDE.md, this file and docs/ into a git-ignored
+  local notes file; CLAUDE.md now imports AGENTS.md, and AGENTS.md points
+  agents to the local notes when they exist.
+
+### Known limits
+
+- Git history, older releases and pull requests still hold what was moved
+  (history isn't rewritten).
+- Found while checking the docs: Google's pages (checked 2026-12-19) give no
+  number of days for the abuse-monitoring logs of paid-tier requests (its
+  terms say "for a limited period of time"). The 55 days in the app's file
+  card and in Settings → Video & animation (and in CLAUDE.md and the notes
+  of 1.2.0 and 1.12.0) is how long Google keeps stored interactions, which the app never
+  uses (it sends store: false). The app's wording isn't changed here (that's
+  a code change); PRIVACY.md has the current wording.
+
 ## 1.12.0: The AI can read your folders (when you say so)
 
 Phase 12b: a chat model may list, search and read the folders you approved
@@ -1515,8 +1564,8 @@ Small fixes after 1.8.0. No new dependencies, hosts or settings.
 ## 1.8.0: Batch from spreadsheet (Phase 15)
 
 One image per row of a CSV, all the same style and size, made with OpenAI's
-Batch API (half price, finished within 24 hours): about 100,000 recipe images
-for the Recipe Slot app, a chunk at a time. Checked on 2026-12-04 against
+Batch API (half price, within a 24-hour window; unfinished requests expire):
+about 100,000 recipe images for a recipe web app, a chunk at a time. Checked on 2026-12-04 against
 OpenAI's Batch guide, the Batches and Files references, the image generation
 guide and the Images references, the pricing page, the content provenance
 guide and the API credits page (details in `docs/batch-spreadsheet.md`). This
@@ -1672,7 +1721,7 @@ reverses the old "no batch runs" line on purpose.
   count on credit a batch may have used.
 - WebP copies run ffmpeg once per image: slow for very large jobs (Google's
   cwebp on `masters\` works as well).
-- Whether your ChatGPT Pro API credit covers batch isn't stated (it covers
+- Whether a ChatGPT plan's API credit covers batch isn't stated (it covers
   "paid API Platform usage", and only Codex is excluded); the Billing page
   counts batch spend against it.
 
@@ -2941,7 +2990,7 @@ easier to use, with a new README.
   provider and per kind (chat, image, video), and the projects and chats that
   spent most. An amber dot on Billing when a budget passes its last warning
   level or the credit won't last.
-- **Monthly API credit** (Settings → Billing & budget): amount (Pro: $100),
+- **Monthly API credit** (Settings → Billing & budget): amount,
   renewal day (a short month renews on its last day), the balance now (the
   prorated first period), "I have paid credits or auto-recharge", and what it
   covers (all API usage in the linked organization by default). Never rolls
