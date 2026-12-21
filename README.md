@@ -6,7 +6,7 @@ A Windows desktop app for making and editing images (and short videos) with AI, 
 
 - **Windows 10 or 11** only. Free and open source ([MIT](LICENSE)).
 - **No account, no server, no telemetry.** Everything stays on your PC except what you send to the providers you choose ([privacy](PRIVACY.md)).
-- Image Studio is a personal project. It isn't affiliated with or endorsed by OpenAI, Google or Tailscale; their names are trademarks of their owners.
+- Image Studio is a personal project. It isn't affiliated with or endorsed by OpenAI, Anthropic, Google or Tailscale; their names are trademarks of their owners.
 
 ## Why I made this
 
