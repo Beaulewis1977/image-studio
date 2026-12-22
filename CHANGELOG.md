@@ -3,11 +3,108 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## Unreleased: ready to go public (docs only)
+## 1.12.1: Money and data fixes
+
+A fix release: the daily cap counts everything OpenAI bills again when a chat
+goes on from a stored reply, cards never keep a provider's own error text,
+and an attached file's copy is never left behind without its record; and
+small fixes. No new dependencies, hosts or settings.
+
+### Fixed
+
+- **The daily cap counts OpenAI's whole stored conversation.** A message that
+  goes on from a reply OpenAI keeps (Resumable replies on) is billed for all
+  of that conversation again, and it can hold more than the app's own copy:
+  what an earlier step's tools returned (a skill's text, say) after the app
+  was closed and reopened in the middle of a reply, and the model's
+  reasoning. The cap's hold, and a later step's estimate, now count the
+  tokens OpenAI reported for the reply it goes on from, plus what's new
+  (never less than before). When OpenAI reported none, the chat is sent whole
+  from the app's copy instead.
+- After a reply that was picked up after a restart and had used tools, the
+  next message is sent whole, as after any other reply that used tools.
+- **A failed or stopped reply is never missing from the next message.** With
+  OpenAI chat models, what such a reply had said or made (an image, say)
+  could silently be left out of what the chat model got next. The chat is
+  now sent whole after one.
+- **Tool, image and video cards never keep the provider's own error text**
+  (it can quote your prompt): not on the card, not on the phone, and the chat
+  model isn't told it. They say "The request failed", with the kind of error
+  and its HTTP status, as 1.12.0 does for replies that read your files. The
+  app's own words stay: a safety refusal, "Daily cap reached", "Too large to
+  keep", an option a model doesn't take.
+- **An attached file's copy and its record are saved together, or not at
+  all** (images, files, audio, copies without location, masks and markup).
+  When the record couldn't be saved, the copy was left in the app's data
+  folder, and attaching the file again could say it worked with nothing
+  saved. Now the app takes back the copy it just made (only that file, with
+  exactly the bytes it wrote) and says nothing was attached. Your own file is
+  never touched, and generated images are never removed. The same file
+  attached twice at once is one copy.
+- **What Google keeps:** 55 days was right, but the app cited the wrong page
+  for it, and PRIVACY.md and the README said Google gives no number. Google's
+  abuse monitoring page does: prompts, their context and the output, 55 days
+  (https://aistudio.google.com/docs/usage-policies, checked 2026-12-22). It
+  names no tier, so the file card and Settings → Video & animation no longer
+  say "on the paid tier".
+- The keyboard shortcuts sheet (`?`) fits the window: three columns, and it
+  scrolls in a small one.
+- A text file under 1 KB shows its size in bytes ("Text, 10 B"), not "1 KB".
+- Settings → File access: the access log shows new lines as they're written,
+  without Refresh.
+
+### Added
+
+- `LICENSE.txt` is installed with the app, next to
+  `THIRD_PARTY_NOTICES.txt`; the build fails if either is missing.
+
+### Known limits
+
+- The composer's estimate for a message still can't see the model's earlier
+  reasoning; the daily cap's hold does.
+- A chat last used before 1.12.1 is sent whole once (its saved note doesn't
+  say how many tokens OpenAI holds), so cached input may not apply to that
+  message.
+- A reply picked up after a restart in a later step, when OpenAI reported no
+  tokens for it: its next step is sent from the app's copy, which doesn't
+  have what the earlier steps' tools returned; the model may ask for it
+  again (each call goes through the gate).
+- After a failed or stopped reply the whole chat goes with the next message,
+  so that message may cost a little more than a continued one.
+- Without the provider's words, a refused image or video says less about why
+  (its kind and HTTP status), and the chat model can't correct itself from
+  them. Send the prompt in Direct mode to see them: an error on a reply
+  itself (not on a card) still shows the provider's own words, on the phone
+  too.
+- Cards saved before 1.12.1 keep the text they had.
+- If the app closes in the moment between writing an attached file's copy
+  and saving its record, the copy stays in the data folder unrecorded.
+- The screenshots' check reads text, not pixels (as before).
+- AI file writes, planned for 1.12.1 in 1.12.0's notes, aren't in this
+  release: later, not scheduled.
+- Kept: the Known limits of 1.9.1 to 1.12.0.
+
+### Behind the scenes
+
+- `ChatOps.carried` (what a provider's stored conversation holds for a
+  request; OpenAI's `chainCarried`), `ErrorInfo.quoted` with `quoting()` and
+  `cardError()` in `src/shared/errors.ts`, `src/main/edits/save-copy.ts`,
+  `files:logChanged` (the PC's window only). The fake OpenAI server bills a
+  continued response whole, as OpenAI does.
+- The custom endpoints' browser tests wait for Settings and for the
+  endpoints' list as events, with no limit of their own (one failed in CI on
+  a slow runner).
+- `npm run screenshots` also refuses Google keys, email addresses, tailnet
+  names other than the sample ones, and the names in
+  `scripts/private-names.local.txt` (your own list, git-ignored, one a line;
+  it warns when there's none). The rules are in `scripts/shot-guard.cjs`.
+- Each fix was undone once on purpose and a test failed.
+
+## Docs, 2026-12-19 to 2026-12-21: ready to go public
 
 The repository gets a license, a security policy, a privacy note and a fresh
-README, ready to be made public. The app itself doesn't change (no new
-version).
+README, ready to be made public. The app itself didn't change (no new
+version; it's part of 1.12.1).
 
 ### Added
 
