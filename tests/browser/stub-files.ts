@@ -36,6 +36,8 @@ export interface StubFolder extends FolderInfo {
 export interface FilesStubState {
   folders: StubFolder[]
   log: AccessLogEntry[]
+  /** Who hears that the access log changed (a test calls them). */
+  logListeners: (() => void)[]
   /** What the next Add folder… gives: a folder (approved), a refusal, or null (cancelled). */
   nextApprove: { name: string; path: string } | { refuse: string } | null
   /** While set, listFolder waits here (after it's logged). */
@@ -119,6 +121,7 @@ export function newFilesStub(withFolders: boolean): FilesStubState {
   return {
     folders: withFolders ? sampleFolders() : [],
     log: [],
+    logListeners: [],
     nextApprove: null,
     listHold: null,
     previewHold: null,
@@ -163,6 +166,7 @@ export function filesApi(
   | 'showFileInFolder'
   | 'fileAccessLog'
   | 'clearFileAccessLog'
+  | 'onFileAccessLogChanged'
 > {
   const folder = (id: string): StubFolder | undefined => s.folders.find((f) => f.id === id)
   const refused = (code: keyof typeof REFUSED) => ({
@@ -387,6 +391,12 @@ export function filesApi(
     clearFileAccessLog: async () => {
       log('clearFileAccessLog')
       s.log = []
+    },
+    onFileAccessLogChanged: (cb) => {
+      s.logListeners.push(cb)
+      return () => {
+        s.logListeners = s.logListeners.filter((l) => l !== cb)
+      }
     }
   }
 }

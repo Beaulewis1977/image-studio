@@ -3,6 +3,7 @@
 // many), a save that fails, a hand-edited file, and the log's lines, filter,
 // trimming and clearing. Never a real folder of yours.
 
+import { readFileSync } from 'node:fs'
 import { lstat, mkdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -501,6 +502,19 @@ describe('the access log', () => {
     await fresh.add({ action: 'show', folderId: 'b' })
     expect(await lineCount()).toBeLessThanOrEqual(10_000)
     expect((await fresh.list({ limit: 1 }))[0].folderId).toBe('b')
+  })
+
+  it('says when a line is written or the log is cleared, once it’s on disk (1.12.1)', async () => {
+    const seen: number[] = []
+    const off = accessLog.onChange(() => void seen.push(readFileSync(logFile, 'utf8').length))
+    await accessLog.add({ action: 'show', folderId: 'a', folder: 'Art', names: ['fox.png'] })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBeGreaterThan(0)
+    await accessLog.clear()
+    expect(seen).toEqual([seen[0], 0])
+    off()
+    await accessLog.add({ action: 'show', folderId: 'a' })
+    expect(seen).toHaveLength(2)
   })
 
   it('clears (after you confirm, in the window)', async () => {

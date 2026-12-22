@@ -626,6 +626,7 @@ export const phoneApi: StudioApi = {
   showFileInFolder: onPc('Show in folder'),
   fileAccessLog: onPc('The file-access log'),
   clearFileAccessLog: onPc('The file-access log'),
+  onFileAccessLogChanged: () => () => undefined,
   // A file card's content (Phase 12b) is never on the phone: it shows only that the PC decides.
   aiFilePreview: async () => null,
   saveImageCopy: async (id) => {

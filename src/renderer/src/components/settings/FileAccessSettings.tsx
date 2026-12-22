@@ -208,6 +208,21 @@ export function AccessLogView() {
       live = false
     }
   }, [folderId, refusedOnly, aiOnly, turn])
+  // New lines show as they're written (1.12.1), read together when several
+  // come at once (the AI reading files, say).
+  useEffect(() => {
+    let wait: number | undefined
+    const off = api.onFileAccessLogChanged(() => {
+      wait ??= window.setTimeout(() => {
+        wait = undefined
+        setTurn((t) => t + 1)
+      }, 200)
+    })
+    return () => {
+      off()
+      window.clearTimeout(wait)
+    }
+  }, [])
   return (
     <Row
       stack

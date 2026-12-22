@@ -64,12 +64,23 @@ export class AccessLog {
   private queue: Promise<unknown> = Promise.resolve()
   /** Lines in the file, as last counted (null: not counted yet). */
   private lines: number | null = null
+  private readonly listeners = new Set<() => void>()
 
   constructor(
     private readonly path: string,
     private readonly roots: readonly string[],
     private readonly now: () => number = Date.now
   ) {}
+
+  /** Called once a line is written, or the log is cleared (1.12.1: Settings shows it). */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private changed(): void {
+    for (const l of this.listeners) l()
+  }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn)
@@ -94,6 +105,7 @@ export class AccessLog {
       try {
         await appendNdjson(this.path, [entry], this.roots)
         if (this.lines !== null) this.lines++
+        this.changed()
       } catch (err) {
         log.warn(`Couldn’t write the file-access log: ${(err as Error).message}`)
       }
@@ -143,6 +155,7 @@ export class AccessLog {
     return this.serial(async () => {
       await writeNdjson(this.path, [], this.roots)
       this.lines = 0
+      this.changed()
       log.info('The file-access log was cleared')
     })
   }
