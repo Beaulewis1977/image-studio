@@ -1,8 +1,9 @@
+/* global document -- pageText runs in the page */
 // What must never show in a screenshot for the docs (scripts/screenshots.mjs):
 // this PC's user name and folders, its time zone, real API keys, email
 // addresses, a real tailnet's name, and the names on your own private list.
-// It reads text (the page's HTML and what's typed into its fields), never
-// pixels. Tested in tests/shot-guard.test.ts.
+// It reads text (the page's HTML, the text as it's shown and what's in its
+// fields), never pixels. Tested in tests/shot-guard.test.ts.
 
 const { readFileSync } = require('node:fs')
 
@@ -58,4 +59,19 @@ function realData(text, pc) {
   return null
 }
 
-module.exports = { PRIVATE_LIST, namesIn, privateNames, realData }
+/**
+ * A page's text to check (runs in the page): its HTML, and the text as it's
+ * shown, where a name with &, < or quotes is as you'd write it (the HTML has
+ * it escaped). A field's typed value and its placeholder aren't in the shown
+ * text, so they're added.
+ */
+function pageText() {
+  const fields = [...document.querySelectorAll('input, textarea')]
+  return [
+    document.documentElement.outerHTML,
+    document.body.innerText,
+    ...fields.flatMap((f) => [f.value, f.placeholder])
+  ].join('\n')
+}
+
+module.exports = { PRIVATE_LIST, pageText, namesIn, privateNames, realData }

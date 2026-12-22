@@ -100,7 +100,8 @@ without its record; and small fixes. No new dependencies, hosts or settings.
 - `npm run screenshots` also refuses Google keys, email addresses, tailnet
   names other than the sample ones, and the names in
   `scripts/private-names.local.txt` (your own list, git-ignored, one a line;
-  it warns when there's none). The rules are in `scripts/shot-guard.cjs`.
+  it warns when there's none), and reads the page's text as it's shown, so a
+  name with &, < or quotes is found too. The rules are in `scripts/shot-guard.cjs`.
 - Each fix was undone once on purpose and a test failed.
 
 ## Docs, 2026-12-19 to 2026-12-21: ready to go public

@@ -5,16 +5,16 @@
 //
 // Usage: npm run screenshots   (builds first; writes docs/screenshots/*.png)
 //
-// The "no real data" check: before every capture, the page's whole HTML and
-// the values typed into its fields are searched for this PC's user name, home
-// folder and checkout path (in any slash form), this PC's time zone (its IANA
-// name and its Windows name), anything that looks like a real OpenAI or Google
-// key, an email address, a tailnet other than the sample ones, and the names in
-// scripts/private-names.local.txt (yours, git-ignored: one a line; a warning
-// when it isn't there). The rules are in shot-guard.cjs. If any is found, the
-// script stops and nothing more is saved. It reads
-// text, not pixels: what's drawn on a canvas or shown in an image isn't
-// checked, so look over the new shots before committing them.
+// The "no real data" check: before every capture, the page's whole HTML, the
+// text it shows and what's in its fields are searched for this PC's user name,
+// home folder and checkout path (in any slash form), this PC's time zone (its
+// IANA name and its Windows name), anything that looks like a real OpenAI or
+// Google key, an email address, a tailnet other than the sample ones, and the
+// names in scripts/private-names.local.txt (yours, git-ignored: one a line; a
+// warning when it isn't there). The rules are in shot-guard.cjs. If any is
+// found, the script stops and nothing more is saved. It reads text, not
+// pixels: what's drawn on a canvas or shown in an image isn't checked, so look
+// over the new shots before committing them.
 //
 // The app and the phone's browser run at UTC (TZ=UTC; the phone's context
 // timezoneId), so no shot shows this PC's time zone (Billing's settings name
@@ -32,7 +32,7 @@ import { _electron as electron, chromium } from 'playwright'
 import electronPath from 'electron'
 import shotGuard from './shot-guard.cjs'
 
-const { PRIVATE_LIST, privateNames, realData } = shotGuard
+const { PRIVATE_LIST, pageText, privateNames, realData } = shotGuard
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const out = join(root, 'docs', 'screenshots')
@@ -58,14 +58,7 @@ const pc = {
 }
 
 async function assertNoRealData(win, name) {
-  // A field's typed value isn't in the HTML (only its starting value is).
-  const text = await win.evaluate(() =>
-    [
-      document.documentElement.outerHTML,
-      ...[...document.querySelectorAll('input, textarea')].map((field) => field.value)
-    ].join('\n')
-  )
-  const found = realData(text, pc)
+  const found = realData(await win.evaluate(pageText), pc)
   if (found) throw new Error(`Screenshot “${name}” would show ${found}. Nothing saved.`)
 }
 
