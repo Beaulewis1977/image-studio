@@ -21,12 +21,12 @@ import {
   type CopyChange,
   type ImageFacts
 } from '@shared/edits'
-import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import type { Database } from '../services/db'
 import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
+import { oneCopyAtATime, saveCopy } from './save-copy'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
 import { sniffDocument } from './documents'
 import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
@@ -127,11 +127,19 @@ export class UploadStore {
   }
 
   /** Attach a copy of these bytes (a pasted image, or a file's contents). */
-  async add(
+  add(
     bytes: Uint8Array,
     name?: string,
     /** false: images only (the PC's paste and drop; files go through Attach a file). */
     documents = true
+  ): Promise<Attached | AttachedDoc> {
+    return oneCopyAtATime(this.d.db, () => this.addNow(bytes, name, documents))
+  }
+
+  private async addNow(
+    bytes: Uint8Array,
+    name: string | undefined,
+    documents: boolean
   ): Promise<Attached | AttachedDoc> {
     if (bytes.byteLength === 0) throw new UploadError('The file is empty.')
     // A file to discuss (Phase 11), when its bytes are one: checked the same way.
@@ -154,6 +162,8 @@ export class UploadStore {
         await this.d.db.assets.flush()
         return { asset: fresh, facts }
       }
+      // Its record may still wait to be saved (saveCopy): attached only once it is.
+      await this.d.db.assets.flush()
       return { asset: had, facts }
     }
     const asset = await this.write(bytes, facts, {
@@ -175,7 +185,6 @@ export class UploadStore {
     // the file's own type stays in `mime`, its name in `originalName`.
     const ext = doc.kind === 'pdf' ? 'pdf' : 'txt'
     const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
-    await writeFileAtomic(path, bytes, [this.d.dataDir])
     const ext0 = extname(name)
     const stem = (ext0 ? name.slice(0, -ext0.length) : name) || 'file'
     const asset: Asset = {
@@ -192,8 +201,7 @@ export class UploadStore {
       originalName: name,
       sha256
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
+    await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new UploadError(m))
     log.info(`Attached a file (${doc.kind}, ${doc.bytes} bytes)`)
     return { asset, doc }
   }
@@ -206,7 +214,6 @@ export class UploadStore {
     const id = randomUUID()
     const ext = extFor(facts.mime)
     const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
-    await writeFileAtomic(path, bytes, [this.d.dataDir])
     // The name without its extension (path utilities: no pattern built from the name).
     const ext0 = extname(o.name)
     const stem = (ext0 ? o.name.slice(0, -ext0.length) : o.name) || 'image'
@@ -226,8 +233,7 @@ export class UploadStore {
       facts,
       ...(o.derivedFrom ? { derivedFrom: o.derivedFrom } : {})
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
+    await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new UploadError(m))
     return asset
   }
 
@@ -262,7 +268,11 @@ export class UploadStore {
   }
 
   /** A copy of an image without its location data (null: it had none). */
-  async withoutLocation(assetId: string): Promise<Attached | null> {
+  withoutLocation(assetId: string): Promise<Attached | null> {
+    return oneCopyAtATime(this.d.db, () => this.withoutLocationNow(assetId))
+  }
+
+  private async withoutLocationNow(assetId: string): Promise<Attached | null> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
     // A copy made before (newest first), checked again: one an older check
@@ -308,11 +318,20 @@ export class UploadStore {
    * its shape and is smaller. Its location data is gone (the window's canvas
    * keeps none).
    */
-  async addCopy(
+  addCopy(
     assetId: string,
     bytes: Uint8Array,
     changes: CopyChange[],
     removed: string[] = []
+  ): Promise<Attached> {
+    return oneCopyAtATime(this.d.db, () => this.addCopyNow(assetId, bytes, changes, removed))
+  }
+
+  private async addCopyNow(
+    assetId: string,
+    bytes: Uint8Array,
+    changes: CopyChange[],
+    removed: string[]
   ): Promise<Attached> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
@@ -386,7 +405,6 @@ export class UploadStore {
       throw new UploadError('The markup layer is empty: draw on the image first.')
     const id = randomUUID()
     const path = join(this.d.dataDir, LAYERS_DIR, `${id}.png`)
-    await writeFileAtomic(path, bytes, [this.d.dataDir])
     const asset: Asset = {
       id,
       path,
@@ -401,8 +419,7 @@ export class UploadStore {
       layerFor: forId,
       transparentShare: share
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
+    await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new UploadError(m))
     return asset
   }
 }
