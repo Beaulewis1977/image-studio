@@ -1374,7 +1374,7 @@ const AdvancedSection = memo(function AdvancedSection() {
         <Row
           stack
           label="Keep replies resumable at the provider"
-          hint="On: chat replies run as background responses the provider keeps (OpenAI keeps them at least 30 days), so a reply survives the app closing or crashing and is never paid for twice, and follow-ups don’t resend the whole chat. Off: nothing is kept at the provider, but a reply cut off by a crash is lost (and may still have been charged), and every message sends the whole conversation again (more input tokens)."
+          hint="On: chat replies run as background responses the provider keeps (OpenAI keeps them at least 30 days), so a reply survives the app closing or crashing and is never paid for twice, and a reply’s own tool steps don’t resend the whole chat. Off: nothing is kept at the provider, but a reply cut off by a crash is lost (and may still have been charged), and every tool step sends the whole conversation again (more input tokens). A new message sends the whole conversation either way."
         >
           <Switch
             checked={advanced.resumableChats}

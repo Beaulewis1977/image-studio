@@ -3741,9 +3741,6 @@ export class ChatService {
     let toolCost = ZERO_COST
     // A reply picked up after a restart goes on from the step it was in.
     const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
-    // The app's tools ran in this reply: before a restart too (a later step
-    // only comes after them), so its provider note is never kept (1.12.1).
-    let usedTools = stepBase > 0
     // The app's tools ran and no later step has answered them yet: a reply
     // that ends now ends right after its tools.
     let afterTools = false
@@ -4113,7 +4110,6 @@ export class ChatService {
       afterTools = false
       usage.push(...outcome.usage)
       if (last) break
-      usedTools = true
       const text = ctx.roundText()
       // The images the built-in tool made in this step go with it in the app's
       // copy, so a request rebuilt without the provider's stored state (resumable
@@ -4193,16 +4189,18 @@ export class ChatService {
     // It ended right after its tools ran (whichever exit): each call goes back
     // with its result next turn.
     if (afterTools) closeAfterTools()
-    // The provider's note for next turn: it now covers this reply too. A turn
-    // with the app's tools starts fresh next time (the copy is rebuilt),
-    // unless the provider's note is kept by the app's own items (Gemini). A
-    // reply that sent anything from your files (Phase 12b) always starts
-    // fresh: what was read goes in its reply only, never again with later
-    // messages (Gemini's note would carry its function_result text), and the
-    // app's copy never holds it (a line says what was read, in its place).
+    // The provider's note for the next message: only one that's kept by the
+    // app's own items and sent back whole (Gemini's steps). OpenAI's stored
+    // response is only continued inside a reply (1.12.1): the next message
+    // goes whole, from the app's copy. A reply that sent anything from your
+    // files (Phase 12b) always starts fresh: what was read goes in its reply
+    // only, never again with later messages (Gemini's note would carry its
+    // function_result text), and the app's copy never holds it (a line says
+    // what was read, in its place).
     const sentFiles = filesSent(rt.log.get(asstId)).length > 0
-    if (!sentFiles && (!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
-      rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
+    const note = lastOutcome?.state
+    if (!sentFiles && note?.keepAfterTools)
+      rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
     this.assignImageCosts(rt, asstId, cost)

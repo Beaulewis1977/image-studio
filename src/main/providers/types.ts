@@ -151,9 +151,9 @@ export interface ChatState {
   at: number
   data: Record<string, unknown>
   /**
-   * The note still applies after a turn in which the app's own tools ran
-   * (it's keyed by the app's own items: Gemini's stateless steps). Absent:
-   * such a turn starts fresh next time (OpenAI's response chain).
+   * The note is kept for the next message: it's keyed by the app's own items
+   * and sent back whole (Gemini's stateless steps). Absent: it's only for the
+   * next step of the same reply (OpenAI's stored response).
    */
   keepAfterTools?: boolean
 }

@@ -5,28 +5,27 @@ CLAUDE.md (each phase is one pull request).
 
 ## 1.12.1: Money and data fixes
 
-A fix release: the daily cap counts everything OpenAI bills again when a chat
-goes on from a stored reply, cards never keep a provider's own error text,
-and an attached file's copy is never left behind without its record; and
-small fixes. No new dependencies, hosts or settings.
+A fix release: spending limits see everything OpenAI bills, cards never keep
+a provider's own error text, and an attached file's copy is never left behind
+without its record; and small fixes. No new dependencies, hosts or settings.
 
 ### Fixed
 
-- **The daily cap counts OpenAI's whole stored conversation.** A message that
-  goes on from a reply OpenAI keeps (Resumable replies on) is billed for all
-  of that conversation again, and it can hold more than the app's own copy:
-  what an earlier step's tools returned (a skill's text, say) after the app
-  was closed and reopened in the middle of a reply, and the model's
-  reasoning. The cap's hold, and a later step's estimate, now count the
-  tokens OpenAI reported for the reply it goes on from, plus what's new
-  (never less than before). When OpenAI reported none, the chat is sent whole
-  from the app's copy instead.
-- After a reply that was picked up after a restart and had used tools, the
-  next message is sent whole, as after any other reply that used tools.
+- **Spending limits see everything OpenAI bills.** With Resumable replies on,
+  a new message used to go on from the reply OpenAI keeps, and was billed for
+  all it holds: the model's hidden reasoning too, which the estimate, the
+  ask-above limit, the budgets and the daily cap couldn't see. Every new
+  message and every Retry now sends the whole chat from the app's own copy
+  (as with a branch, or Resumable replies off), so what's checked is what's
+  sent. A reply that was cut off can still be picked up again.
+- A reply's own tool steps still go on from its step before. Such a step's
+  estimate and the daily cap's hold now count the tokens OpenAI reported for
+  that step, plus what's new (never less than before): what an earlier step's
+  tools returned was missed after the app was closed and reopened in the
+  middle of a reply.
 - **A failed or stopped reply is never missing from the next message.** With
   OpenAI chat models, what such a reply had said or made (an image, say)
-  could silently be left out of what the chat model got next. The chat is
-  now sent whole after one.
+  could silently be left out of what the chat model got next.
 - **Tool, image and video cards never keep the provider's own error text**
   (it can quote your prompt): not on the card, not on the phone, and the chat
   model isn't told it. They say "The request failed", with the kind of error
@@ -60,17 +59,15 @@ small fixes. No new dependencies, hosts or settings.
 
 ### Known limits
 
-- The composer's estimate for a message still can't see the model's earlier
-  reasoning; the daily cap's hold does.
-- A chat last used before 1.12.1 is sent whole once (its saved note doesn't
-  say how many tokens OpenAI holds), so cached input may not apply to that
-  message.
+- With an OpenAI chat model every message sends the whole chat, so a long
+  chat's messages may cost a little more input than before (OpenAI's prompt
+  caching may still apply). The model gets the chat as the app has it: not its
+  own earlier reasoning, and only the newest three images as pictures (older
+  ones as a line of text, as with a branch).
 - A reply picked up after a restart in a later step, when OpenAI reported no
   tokens for it: its next step is sent from the app's copy, which doesn't
   have what the earlier steps' tools returned; the model may ask for it
   again (each call goes through the gate).
-- After a failed or stopped reply the whole chat goes with the next message,
-  so that message may cost a little more than a continued one.
 - Without the provider's words, a refused image or video says less about why
   (its kind and HTTP status), and the chat model can't correct itself from
   them. Send the prompt in Direct mode to see them: an error on a reply
@@ -86,10 +83,10 @@ small fixes. No new dependencies, hosts or settings.
 
 ### Behind the scenes
 
-- `ChatOps.carried` (what a provider's stored conversation holds for a
-  request; OpenAI's `chainCarried`), `ErrorInfo.quoted` with `quoting()` and
-  `cardError()` in `src/shared/errors.ts`, `src/main/edits/save-copy.ts`,
-  `files:logChanged` (the PC's window only). The fake OpenAI server bills a
+- `ChatOps.carried` (what a provider's stored response holds for a reply's
+  next step; OpenAI's `chainCarried`), `ErrorInfo.quoted` with `quoting()`
+  and `cardError()` in `src/shared/errors.ts`,
+  `src/main/edits/save-copy.ts`, `files:logChanged` (the PC's window only). The fake OpenAI server bills a
   continued response whole, as OpenAI does.
 - The custom endpoints' browser tests wait for Settings and for the
   endpoints' list as events, with no limit of their own (one failed in CI on

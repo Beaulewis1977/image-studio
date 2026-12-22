@@ -173,38 +173,38 @@ describe('a request that continues a stored response counts all of it', () => {
     expect(JSON.stringify(next.input)).not.toContain('SSSS')
   })
 
-  it('a chained message: what OpenAI reported (its reasoning too), when that’s more than the app’s copy', async () => {
-    h = await chatHarness('fix1121-reasoning', CAP)
+  it('a new message and a Retry are never chained: what’s gated is all of what’s sent', async () => {
+    h = await chatHarness('fix1121-whole', CAP)
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Hello'))
     await h.idle(s.id)
-    // The reply thought a lot: 30,000 output tokens, none of them in its text.
+    // The reply thought a lot: OpenAI's stored copy holds 30,000 tokens more
+    // than the app's. A chained message would be billed for them, unseen by
+    // its estimate, the ask-above limit and the budgets.
     const stored = [...h.fake.responses.stored.values()].at(-1)!
-    const usage = stored.final.usage as { input_tokens: number; output_tokens: number }
-    expect(usage.output_tokens).toBeLessThan(1_000)
-    const log = join(messagesPath(h.dataDir, s.id))
-    const { readFile } = await import('node:fs/promises')
-    await h.restart({
-      before: async () => {
-        const rows = (await readFile(log, 'utf8')).trim().split('\n')
-        const at = rows.findLastIndex((r) => (JSON.parse(r) as { t: string }).t === 'state')
-        const row = JSON.parse(rows[at]) as { s: { data: { tokens: number } } }
-        expect(row.s.data.tokens).toBe(usage.input_tokens + usage.output_tokens)
-        row.s.data.tokens = 30_000
-        rows[at] = JSON.stringify(row)
-        await writeFile(log, rows.join('\n') + '\n')
-      }
-    })
-    const seen = claims()
+    ;(stored.final.usage as { output_tokens: number }).output_tokens = 30_000
+    const ok = h.key.value
+    h.key.value = 'sk-fake-credit-fix1121fix1121'
     await h.chat.send(s.id, h.draft('Go on'))
-    await h.idle(s.id)
-    expect(typeof posts(h).at(-1)!.previous_response_id).toBe('string')
-    expect(seen).toHaveLength(1)
-    expect(seen[0].bound).toBeGreaterThan(30_000)
+    const failed = reply(await h.idle(s.id))
+    expect(failed.status).toBe('failed')
+    h.key.value = ok
+    await h.chat.retry(s.id, failed.id)
+    if ((await h.messages(s.id)).find((m) => m.id === failed.id)?.confirm)
+      await h.okRetry(s.id, failed.id)
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    // The first message and the Retry (the refused one isn't recorded by the fake).
+    expect(posts(h)).toHaveLength(2)
+    for (const p of posts(h)) {
+      expect(p.previous_response_id).toBeUndefined()
+      expect(JSON.stringify(p.input)).toContain('Hello')
+    }
+    const last = [...h.fake.responses.stored.values()].at(-1)!
+    expect((last.final.usage as { input_tokens: number }).input_tokens).toBeLessThan(5_000)
   })
 })
 
-describe('a reply the stored response doesn’t hold (1b)', () => {
+describe('a failed reply (1b)', () => {
   it('a reply that failed after making an image: the next message still shows it to the model', async () => {
     h = await chatHarness('fix1121-failed')
     const s = h.chat.createSession()
@@ -229,32 +229,37 @@ describe('a reply the stored response doesn’t hold (1b)', () => {
     expect(next.previous_response_id).toBeUndefined()
     expect(JSON.stringify(next.input)).toContain('img_1')
     expect(JSON.stringify(next.input)).toContain('"type":"input_image"')
-    // Once a reply holds it all again, the chat is chained as before.
-    await h.chat.send(s.id, h.draft('Thanks'))
-    await h.idle(s.id)
-    expect(typeof posts(h).at(-1)!.previous_response_id).toBe('string')
   })
 })
 
 describe('what the note must say', () => {
   const context: ContextItem[] = [
     { key: 'u1', role: 'user', text: 'Hi', images: [] },
-    { key: 'a1', role: 'assistant', text: 'Hello.', images: [], toolCalls: [] },
-    { key: 'u2', role: 'user', text: 'Go on', images: [] }
+    {
+      key: 'a1#0',
+      role: 'assistant',
+      text: '',
+      images: [],
+      toolCalls: [{ id: 'c1', name: 'load_skill', args: {} }]
+    },
+    { key: 'c1', role: 'tool', callId: 'c1', name: 'load_skill', output: 'Read.', images: [] }
   ]
-  const req = async (tokens: number | undefined): Promise<ChatRequest> => {
+  const req = async (
+    tokens: number | undefined,
+    items: ContextItem[] = context
+  ): Promise<ChatRequest> => {
     const { createHash } = await import('node:crypto')
     return {
       model: 'gpt-6-luna',
       instructions: 'Be brief.',
-      context,
+      context: items,
       tools: [],
       resumable: true,
       state: {
         provider: 'openai',
         model: 'gpt-6-luna',
-        lastKey: 'a1',
-        count: 2,
+        lastKey: 'u1',
+        count: 1,
         at: Date.now(),
         data: {
           responseId: 'resp_1',
@@ -266,8 +271,28 @@ describe('what the note must say', () => {
     }
   }
 
-  it('the reply itself counts as new (images its built-in tool made aren’t in its tokens)', async () => {
+  it('a reply’s own next step goes on from it; its own item counts as new (a built-in image isn’t in its tokens)', async () => {
     expect(chainCarried(await req(400))).toEqual({ tokens: 400, from: 1 })
+  })
+
+  it('anything else is sent whole: a new message, or a note left from before 1.12.1', async () => {
+    const said: ContextItem = {
+      key: 'a1',
+      role: 'assistant',
+      text: 'Hello.',
+      images: [],
+      toolCalls: []
+    }
+    const next: ContextItem = { key: 'u2', role: 'user', text: 'Go on', images: [] }
+    for (const items of [
+      [context[0], next],
+      [context[0], said, next],
+      [...context, said, next]
+    ]) {
+      const r = await req(400, items)
+      expect(chainCarried(r)).toBeUndefined()
+      expect((await buildBody(r)).body.previous_response_id).toBeUndefined()
+    }
   })
 
   it('no usage reported, or a note from before 1.12.1: not continued, sent whole', async () => {
@@ -277,11 +302,11 @@ describe('what the note must say', () => {
       const { body, chained } = await buildBody(r)
       expect(chained).toBe(false)
       expect(body.previous_response_id).toBeUndefined()
-      expect((body.input as Json[]).map((i) => i.role)).toEqual([
+      expect((body.input as Json[]).map((i) => i.role ?? i.type)).toEqual([
         'developer',
         'user',
-        'assistant',
-        'user'
+        'function_call',
+        'function_call_output'
       ])
     }
   })

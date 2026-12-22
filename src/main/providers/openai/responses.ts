@@ -16,15 +16,15 @@
 //   is journaled before anything else; after a dropped stream or a restart the
 //   reply continues with GET /responses/{id}?stream=true&starting_after=<seq>,
 //   or is read whole with GET /responses/{id} once it's done. Never sent twice.
-// - Not resumable: `store: false`, and the whole conversation is sent each
-//   turn (no previous_response_id).
+// - Not resumable: `store: false`, and the whole conversation is sent at each
+//   step (no previous_response_id).
 // - The app's instructions go in a `developer` message at the start of the
 //   input: on GPT-6.2 the top-level `instructions` are added after the input,
 //   and aren't carried over by previous_response_id.
-// - previous_response_id is used while the chain is valid (same model, same
-//   branch, the same instructions, under 29 days old: stored responses are kept
-//   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
-//   (GPT-6.2 drops reasoning items when earlier history or the model changes).
+// - previous_response_id is used only between a reply's own tool steps
+//   (1.12.1), while the chain is valid (same model, the same instructions,
+//   stored, its usage reported). Every new message and every Retry sends the
+//   whole conversation from the app's copy.
 // - A chain is billed whole: "Even when using `previous_response_id`, all
 //   previous input tokens for responses in the chain are billed as input
 //   tokens" (conversation-state guide, checked 2026-12-22), earlier reasoning
@@ -237,7 +237,7 @@ export function imageToolConfig(model: string, o: ImageOptions): Json {
   return t
 }
 
-/** Does the note from the last turn still describe this conversation? */
+/** Does this step go on from the reply's step before it (previous_response_id)? */
 export function chainValid(req: ChatRequest, now: number): boolean {
   const s = req.state
   if (!req.resumable || !s || s.provider !== OPENAI_ID || s.model !== req.model) return false
@@ -254,13 +254,14 @@ export function chainValid(req: ChatRequest, now: number): boolean {
   // A chat with a file you attached (Phase 11) is always sent whole from the
   // app's own copy, so each file is checked (size, SHA-256) before it goes.
   if (req.context.some((i) => i.role === 'user' && i.files?.length)) return false
-  // A reply since then that the stored response doesn't hold (one that failed
-  // or was stopped; 1.12.1): a chained request leaves out every assistant item,
-  // so its text and images would go missing. Only the stored response's own
-  // step (a reply under way, right after what it was sent) may follow.
-  const since = req.context.slice(s.count)
-  if (since.some((i, n) => i.role === 'assistant' && !(n === 0 && i.key.includes('#'))))
-    return false
+  // Only between a reply's own steps (1.12.1): right after what the stored
+  // response was sent comes its own step (the app's `<reply>#<step>` item),
+  // then only that step's tool results. A new message or a Retry goes whole,
+  // so its estimate and gate count all of what's sent (a chain holds earlier
+  // reasoning they can't see), and a failed or stopped reply is never missing.
+  const [step, ...rest] = req.context.slice(s.count)
+  if (step?.role !== 'assistant' || !step.key.includes('#')) return false
+  if (rest.some((i) => i.role === 'assistant')) return false
   return req.context[s.count - 1]?.key === s.lastKey
 }
 
@@ -274,9 +275,7 @@ export function chainCarried(
   now = Date.now()
 ): { tokens: number; from: number } | undefined {
   if (!chainValid(req, now)) return undefined
-  const { count, data } = req.state!
-  const own = req.context[count - 1].role === 'assistant'
-  return { tokens: data.tokens as number, from: own ? count - 1 : count }
+  return { tokens: req.state!.data.tokens as number, from: req.state!.count }
 }
 
 export async function buildBody(
