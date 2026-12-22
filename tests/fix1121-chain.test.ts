@@ -204,6 +204,38 @@ describe('a request that continues a stored response counts all of it', () => {
   })
 })
 
+describe('a reply the stored response doesn’t hold (1b)', () => {
+  it('a reply that failed after making an image: the next message still shows it to the model', async () => {
+    h = await chatHarness('fix1121-failed')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello'))
+    await h.idle(s.id)
+    // The reply's second request (after the image was made) fails.
+    const ok = h.key.value
+    let n = 0
+    const real = PaidWork.prototype.claimChat
+    vi.spyOn(PaidWork.prototype, 'claimChat').mockImplementation(function (this: PaidWork, ...a) {
+      if (++n === 2) h!.key.value = 'sk-fake-fail_stream-fix1121fix1121'
+      return real.apply(this, a)
+    })
+    await h.chat.send(s.id, h.draft('Make a picture of a cat', { appImageTools: true } as never))
+    const failed = reply(await h.idle(s.id))
+    expect(failed.status).toBe('failed')
+    expect((failed.items ?? []).map((i) => `${i.type}:${i.status}`)).toContain('image:done')
+    h.key.value = ok
+    await h.chat.send(s.id, h.draft('What is in it?'))
+    expect(reply(await h.idle(s.id)).status).toBe('done')
+    const next = posts(h).at(-1)!
+    expect(next.previous_response_id).toBeUndefined()
+    expect(JSON.stringify(next.input)).toContain('img_1')
+    expect(JSON.stringify(next.input)).toContain('"type":"input_image"')
+    // Once a reply holds it all again, the chat is chained as before.
+    await h.chat.send(s.id, h.draft('Thanks'))
+    await h.idle(s.id)
+    expect(typeof posts(h).at(-1)!.previous_response_id).toBe('string')
+  })
+})
+
 describe('what the note must say', () => {
   const context: ContextItem[] = [
     { key: 'u1', role: 'user', text: 'Hi', images: [] },

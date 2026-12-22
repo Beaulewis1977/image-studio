@@ -254,6 +254,13 @@ export function chainValid(req: ChatRequest, now: number): boolean {
   // A chat with a file you attached (Phase 11) is always sent whole from the
   // app's own copy, so each file is checked (size, SHA-256) before it goes.
   if (req.context.some((i) => i.role === 'user' && i.files?.length)) return false
+  // A reply since then that the stored response doesn't hold (one that failed
+  // or was stopped; 1.12.1): a chained request leaves out every assistant item,
+  // so its text and images would go missing. Only the stored response's own
+  // step (a reply under way, right after what it was sent) may follow.
+  const since = req.context.slice(s.count)
+  if (since.some((i, n) => i.role === 'assistant' && !(n === 0 && i.key.includes('#'))))
+    return false
   return req.context[s.count - 1]?.key === s.lastKey
 }
 
