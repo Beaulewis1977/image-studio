@@ -346,6 +346,12 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
 }
 
+/** Both the input and the output tokens are reported: anything less isn't its cost. */
+function usageReported(resp: Json): boolean {
+  const u = (resp.usage ?? {}) as Json
+  return num(u.input_tokens) > 0 && typeof u.output_tokens === 'number' && u.output_tokens >= 0
+}
+
 /** Response.usage (and tool_usage.image_gen) → usage lines. */
 export function responseUsage(
   resp: Json,
@@ -487,11 +493,20 @@ function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: str
     )
     if (est) lines = [...lines, ...est.map((l) => ({ ...l, estimated: true }))]
   }
+  // Usage counts only when it's whole; anything less (none, or part of it)
+  // settles at exactly what was held for it, as for a custom endpoint (1.12.1).
+  const whole = usageReported(resp)
+  if (!whole)
+    t.ctx.emit({
+      type: 'notice',
+      text: 'OpenAI didn’t report what this reply used, so what was held for it is counted.'
+    })
   t.finished = {
     status,
     ...(reason ? { reason } : {}),
     toolCalls: [...t.toolCalls.values()],
-    usage: lines,
+    usage: whole ? lines : [],
+    ...(whole ? {} : { usageMissing: true }),
     response: resp
   }
 }
@@ -622,7 +637,8 @@ function outcome(
   const last = req.context[req.context.length - 1]
   const used = (f.response.usage ?? {}) as Json
   const state: ChatState | undefined =
-    t.responseId && last
+    // Never continued when its usage wasn't reported: what it holds isn't known.
+    t.responseId && last && !f.usageMissing
       ? {
           provider: OPENAI_ID,
           model: req.model,
@@ -644,6 +660,7 @@ function outcome(
     ...(f.reason ? { reason: f.reason } : {}),
     toolCalls: f.toolCalls,
     usage: f.usage,
+    ...(f.usageMissing ? { usageMissing: true } : {}),
     ...(state ? { state } : {})
   }
 }
@@ -963,8 +980,9 @@ export async function endedChat(
   const calls = outputItems(resp).filter((i) => i.type === 'image_generation_call')
   const imageModel =
     typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : undefined
-  const reported = !!resp.usage && typeof resp.usage === 'object'
-  let usage: UsageLine[] | null = reported ? responseUsage(resp, model, imageModel) : null
+  let usage: UsageLine[] | null = usageReported(resp)
+    ? responseUsage(resp, model, imageModel)
+    : null
   // Any image call (one cancelled part-way, or with only a partial image, too)
   // may have cost something: usage without the image tool's isn't the whole cost.
   if (usage && calls.length && !usage.some((l) => l.category === 'image')) usage = null

@@ -39,6 +39,7 @@
 //  cancel_done   as slow_stream, but it has already finished at the server: a cancel
 //                gets 400 (a finished response can't be cancelled), and reading it
 //                back gives the completed response with its usage
+//  no_usage      a reply that's done, with "usage": null (part_usage: its output tokens only)
 //  slow_queue    as slow_stream, but read back it says queued while the test holds it
 //                (responses.queueHold = true) and finishes once released (1.7.2)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
@@ -550,6 +551,11 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           }
         }
       : {})
+  }
+  if (scenario === 'no_usage') final.usage = null
+  if (scenario === 'part_usage') {
+    const { input_tokens: _in, total_tokens: _total, ...part } = final.usage as Json
+    final.usage = part
   }
   if (scenario === 'fail_stream') {
     events.splice(4)

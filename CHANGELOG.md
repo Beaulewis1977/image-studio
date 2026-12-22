@@ -23,6 +23,9 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   that step, plus what's new (never less than before): what an earlier step's
   tools returned was missed after the app was closed and reopened in the
   middle of a reply.
+- An OpenAI reply that comes back without its whole usage (its input and
+  output tokens) counts what was held for it, and says so, as for a custom
+  endpoint. It counted $0 before, and its hold was let go.
 - **A failed or stopped reply is never missing from the next message.** With
   OpenAI chat models, what such a reply had said or made (an image, say)
   could silently be left out of what the chat model got next.
