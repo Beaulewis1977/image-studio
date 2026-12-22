@@ -58,7 +58,9 @@ describe('sniffing documents', () => {
   it('describes a file for its chip', () => {
     expect(describeFile({ kind: 'pdf', bytes: 2048 })).toBe('PDF, 2 KB')
     expect(describeFile({ kind: 'pdf', bytes: 3 * 1024 * 1024 })).toBe('PDF, 3.0 MB')
-    expect(describeFile({ kind: 'text', bytes: 10 })).toBe('Text, 1 KB')
+    // Under 1 KB: its bytes, never rounded up (1.12.1).
+    expect(describeFile({ kind: 'text', bytes: 10 })).toBe('Text, 10 B')
+    expect(describeFile({ kind: 'text', bytes: 1024 })).toBe('Text, 1 KB')
   })
 })
 
