@@ -237,6 +237,56 @@ and more`,
       await closePage(page)
     }
   })
+
+  it('the shortcuts sheet fits the window: all of it at 1440x900, scrolling in a small one (1.12.1)', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h)
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.keyboard.press('?')
+      const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
+      await sheet.waitFor()
+      const list = sheet.locator('[data-shortcuts]')
+      const rows = list.locator('[data-shortcut]')
+      /** The rows and the sheet that aren't wholly in the window (and the list's visible part). */
+      const outside = (): Promise<number> =>
+        list.evaluate((el) => {
+          const w = globalThis as unknown as { innerWidth: number; innerHeight: number }
+          const inWindow = (r: ReturnType<typeof el.getBoundingClientRect>): boolean =>
+            r.top >= 0 && r.left >= 0 && r.bottom <= w.innerHeight && r.right <= w.innerWidth
+          const box = el.getBoundingClientRect()
+          const all = [...el.querySelectorAll('[data-shortcut]')].map((x) =>
+            x.getBoundingClientRect()
+          )
+          return [
+            inWindow(el.closest('[role=dialog]')!.getBoundingClientRect()),
+            ...all.map((r) => inWindow(r) && r.top >= box.top && r.bottom <= box.bottom + 1)
+          ].filter((ok) => !ok).length
+        })
+      expect(await rows.count()).toBeGreaterThan(50)
+      expect(await outside()).toBe(0)
+      // A small window: the sheet stays in it, its close button too, and the last row is reached.
+      await page.setViewportSize({ width: 900, height: 600 })
+      await expect
+        .poll(async () => {
+          const box = (await sheet.boundingBox())!
+          return box.y >= 0 && box.y + box.height <= 600
+        })
+        .toBe(true)
+      expect(await outside()).toBeGreaterThan(0)
+      await list.focus()
+      await page.keyboard.press('End')
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1))
+        .toBe(true)
+      await sheet.getByRole('button', { name: 'Close' }).click()
+      await expect.poll(() => sheet.count()).toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
 })
 
 describe('models refreshing at start', () => {
