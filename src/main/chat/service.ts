@@ -63,7 +63,7 @@ import {
 } from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
-import { appError, toErrorInfo } from '@shared/errors'
+import { appError, cardError, toErrorInfo, withoutWords } from '@shared/errors'
 import {
   gate,
   limitSnapshot,
@@ -100,7 +100,6 @@ import {
   ZERO_COST,
   type Cost,
   type ErrorInfo,
-  type ErrorKind,
   type OptionValue,
   type ModelInfo,
   type ModelRef,
@@ -3298,7 +3297,7 @@ export class ChatService {
           this.patchItem(sid, rt, asstId, e.key, (i) => ({
             ...(i as ReplyImage),
             status: 'failed',
-            error: e.error
+            error: cardError(e.error)
           }))
           return
         case 'notice': {
@@ -5029,7 +5028,7 @@ export class ChatService {
         this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({
           ...(i as ReplyTool),
           status: own.signal.aborted ? 'cancelled' : 'failed',
-          ...(own.signal.aborted ? {} : { error: toErrorInfo(err) }),
+          ...(own.signal.aborted ? {} : { error: cardError(toErrorInfo(err)) }),
           ...(err instanceof ProviderError && err.charged === 'no'
             ? { charged: 'no' as const }
             : {})
@@ -6006,29 +6005,6 @@ export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCard
   )
 }
 
-/** The app's own error kinds: anything else a provider's error says is shown as 'unknown'. */
-const ERROR_KINDS: ReadonlySet<string> = new Set<ErrorKind>([
-  'invalid_key',
-  'permission',
-  'rate_limit',
-  'credit_exhausted',
-  'spend_limit',
-  'quota',
-  'moderation',
-  'bad_request',
-  'not_found',
-  'model_retired',
-  'overloaded',
-  'server',
-  'network',
-  'timeout',
-  'redirect',
-  'cancelled',
-  'blocked',
-  'budget',
-  'unknown'
-])
-
 /**
  * A reply's error when its requests carried what you sent from your folders
  * (Phase 12b, round 1 of the review): its kind and HTTP status only, never
@@ -6036,19 +6012,10 @@ const ERROR_KINDS: ReadonlySet<string> = new Set<ErrorKind>([
  * knows (retry, the effort or option it refused, a help page) stays.
  */
 export function fileSafeError(info: ErrorInfo): ErrorInfo {
-  const kind = ERROR_KINDS.has(info.kind) ? info.kind : 'unknown'
-  return {
-    kind,
-    ...(info.status ? { status: info.status } : {}),
-    title: 'The request failed',
-    message: `The provider answered with an error (${kind}${info.status ? `, HTTP ${info.status}` : ''}). Its own words aren’t shown or kept: this reply’s request carried what you sent from your files, and they could quote it.`,
-    ...(info.retryable !== undefined ? { retryable: info.retryable } : {}),
-    ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
-    ...(info.terminal ? { terminal: true } : {}),
-    ...(info.effortRefused ? { effortRefused: info.effortRefused } : {}),
-    ...(info.optionRefused ? { optionRefused: info.optionRefused } : {}),
-    ...(info.link ? { link: info.link } : {})
-  }
+  return withoutWords(
+    info,
+    'Its own words aren’t shown or kept: this reply’s request carried what you sent from your files, and they could quote it.'
+  )
 }
 
 function incompleteNote(reason: string | undefined): string {

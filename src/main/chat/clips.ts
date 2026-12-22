@@ -16,7 +16,7 @@
 //     marked the same way ("may have been charged"), never sent or checked.
 
 import type { ReplyTool, SessionActivity } from '@shared/chat'
-import { toErrorInfo } from '@shared/errors'
+import { cardError, toErrorInfo } from '@shared/errors'
 import { costOf } from '@shared/pricing'
 import type { Cost, UsageLine } from '@shared/providers/types'
 import { log } from '../core/logger'
@@ -243,7 +243,7 @@ export class ClipRunner {
     const job = this.h.jobs.get(jobId)
     if (!job || this.closing) return
     const stopped = this.stopped.has(jobId)
-    const info = err instanceof ProviderError ? err.info : toErrorInfo(err)
+    const info = cardError(err instanceof ProviderError ? err.info : toErrorInfo(err))
     await this.h.paid.endPaid(job, stopped ? 'cancelled' : 'failed', job.hold ?? 0, err)
     const rt = await this.h.chat(job.sessionId).catch(() => null)
     if (!rt) return

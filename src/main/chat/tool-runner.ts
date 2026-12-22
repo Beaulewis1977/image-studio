@@ -39,7 +39,7 @@ import type {
   ReplyTool,
   SessionActivity
 } from '@shared/chat'
-import { appError, toErrorInfo } from '@shared/errors'
+import { appError, cardError, toErrorInfo } from '@shared/errors'
 import {
   approvalCovers,
   gate,
@@ -696,7 +696,9 @@ export class ToolRunner {
       } catch (err) {
         // If it may have been charged, what was held for it keeps counting for
         // the day it was sent (moved before the job closes).
-        const info = err instanceof ProviderError ? err.info : toErrorInfo(err)
+        // As the card keeps it and the chat model is told it: never the
+        // provider's own words (1.12.1).
+        const info = cardError(err instanceof ProviderError ? err.info : toErrorInfo(err))
         // Stopped: the reply's Stop, or the tool's own (a conversion's Stop on
         // its card ends the tool with a 'cancelled' error, not a failure).
         const stopped = live.abort.signal.aborted || info.kind === 'cancelled'
