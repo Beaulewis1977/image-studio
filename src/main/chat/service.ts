@@ -2861,7 +2861,9 @@ export class ChatService {
    */
   private async saveStoppedImages(
     jobId: string,
-    images: Extract<ChatEvent, { type: 'image-done' }>[]
+    images: Extract<ChatEvent, { type: 'image-done' }>[],
+    /** What the image tool reported: each image's own cost (counted with the request already). */
+    imageUsage: UsageLine[] = []
   ): Promise<void> {
     const job = this.d.jobs.get(jobId)
     if (!job) return
@@ -2885,6 +2887,7 @@ export class ChatService {
     })
     for (const e of images) ctx.emit(e)
     await this.waitSaves(ctx)
+    this.assignImageCosts(rt, a.id, costOf(imageUsage, this.d.registry.prices()))
     await rt.log.flush().catch(() => undefined)
     await this.d.jobs.setImagesOwed(job.id, this.saveFailures(ctx) > 0)
     this.touch(sid)
@@ -3738,6 +3741,8 @@ export class ChatService {
         ]
       }))
     const usage: UsageLine[] = []
+    // Image lines of steps whose own usage was missing: for the images' cost only.
+    const imageUsage: UsageLine[] = []
     let toolCost = ZERO_COST
     // A reply picked up after a restart goes on from the step it was in.
     const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
@@ -4036,10 +4041,13 @@ export class ChatService {
             // before they're saved can't lose them), cleared once saved.
             !!ended.images?.length
           )
-        // What OpenAI says it really cost, when it says: that counts, and the rest goes.
-        if (ended.usage) await this.chargeLate(this.d.jobs.get(job.id) ?? job, ended.usage, rt)
+        // It ended: what OpenAI says it really cost, or what's held for it. (Not
+        // one that may still be running there: the next start asks again.)
+        if (!passing && !ended.unconfirmed)
+          await this.settleEnded(this.d.jobs.get(job.id) ?? job, ended.usage ?? null, rt)
         // Images it finished before it stopped: paid for, so saved (the reply stays stopped).
-        if (ended.images?.length) await this.saveStoppedImages(job.id, ended.images)
+        if (ended.images?.length)
+          await this.saveStoppedImages(job.id, ended.images, ended.imageUsage)
         // The final limits check refused a later step (nothing was sent): the
         // reply ends here with what it did, as when it refuses a tool's send.
         const ends = live.endsAfterStep
@@ -4109,6 +4117,7 @@ export class ChatService {
       // This step answered the tools before it (its own note covers them).
       afterTools = false
       usage.push(...outcome.usage)
+      imageUsage.push(...(outcome.imageUsage ?? []))
       if (last) break
       const text = ctx.roundText()
       // The images the built-in tool made in this step go with it in the app's
@@ -4203,7 +4212,7 @@ export class ChatService {
       rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
-    this.assignImageCosts(rt, asstId, cost)
+    this.assignImageCosts(rt, asstId, addCosts(cost, costOf(imageUsage, this.d.registry.prices())))
     return { text: rt.log.get(asstId)?.text ?? '', usage, cost }
   }
 
@@ -5177,6 +5186,13 @@ export class ChatService {
         // It may have been charged: its hold moves to the day it was sent
         // (before the job closes and lets its own hold go).
         await this.paid.endPaid(job, 'failed', job.hold ?? 0)
+        // Its reply, opened now that its job is closed: interrupted.
+        if (job.op === 'chat')
+          await this.settleEnded(
+            this.d.jobs.get(job.id) ?? job,
+            null,
+            await this.open(job.sessionId)
+          )
         continue
       }
       bySession.set(job.sessionId, [...(bySession.get(job.sessionId) ?? []), job])
@@ -5240,7 +5256,8 @@ export class ChatService {
    *   again and read back at every start until its provider says it has
    *   ended (Billing lists it);
    * - a chat request: "may have been charged" (its hold counts on the day it
-   *   was sent), and with an id its real cost is read back and counted;
+   *   was sent), and with an id its real cost is read back and counted (or
+   *   what's held for it: settleEnded);
    * - an image or video job: nothing reads its cost back, so its listed price
    *   (what was held) is written to the spending record as an estimate.
    */
@@ -5268,8 +5285,8 @@ export class ChatService {
       stopped && !!job.handle
     )
     const closed = this.d.jobs.get(job.id)
-    if (closed && (closed.maybeCharged || stillOwed(closed)) && closed.handle)
-      void this.askLate(closed)
+    if (closed && !closed.handle) await this.settleEnded(closed, null, undefined, true)
+    else if (closed && (closed.maybeCharged || stillOwed(closed))) void this.askLate(closed, true)
   }
 
   /**
@@ -5298,8 +5315,8 @@ export class ChatService {
     )
     await rt.log.flush().catch(() => undefined)
     const closed = this.d.jobs.get(job.id)
-    if (closed && (closed.maybeCharged || stillOwed(closed)) && closed.handle)
-      void this.askLate(closed)
+    if (closed && !closed.handle) await this.settleEnded(closed, null, rt)
+    else if (closed && (closed.maybeCharged || stillOwed(closed))) void this.askLate(closed, true)
   }
 
   private async resumeJob(job: JobRecord): Promise<void> {
@@ -5460,7 +5477,7 @@ export class ChatService {
       onCursor: () => undefined
     }
     try {
-      await provider.chat.resume(
+      const again = await provider.chat.resume(
         { ...job.handle, cursor: undefined },
         {
           model: job.model,
@@ -5476,6 +5493,11 @@ export class ChatService {
         ctx
       )
       await this.waitSaves(ctx)
+      this.assignImageCosts(
+        rt,
+        a.id,
+        costOf([...again.usage, ...(again.imageUsage ?? [])], this.d.registry.prices())
+      )
       if (this.saveFailures(ctx)) return
       this.patch(sid, rt, a.id, (m) => ({
         ...m,
@@ -5645,6 +5667,8 @@ export class ChatService {
     cancelFailed?: boolean
     /** Images its own image tool finished before it stopped (paid for: saved). */
     images?: Extract<ChatEvent, { type: 'image-done' }>[]
+    /** What the image tool reported for them. */
+    imageUsage?: UsageLine[]
   }> {
     const r = live.round
     if (!r) return {}
@@ -5689,12 +5713,14 @@ export class ChatService {
     }
     if (endedThere)
       // It ended on its own (not by this Stop): settled from what it reports.
-      // No time it stopped is known, so its hold isn't cut down (only its real
-      // usage, when reported, settles it).
+      // No time it stopped is known, so its hold isn't cut down: without its
+      // whole usage, all of it is counted.
       return {
         imageStarted: r.image || endedThere.image,
         ...(endedThere.usage ? { usage: endedThere.usage } : {}),
-        ...(endedThere.images?.length ? { images: endedThere.images } : {})
+        ...(endedThere.images?.length
+          ? { images: endedThere.images, imageUsage: endedThere.imageUsage }
+          : {})
       }
     if (!ok) return { ...uncertain, unconfirmed: true, cancelFailed: true }
     live.cancelled = true
@@ -5703,6 +5729,7 @@ export class ChatService {
     let image = r.mayImage
     let usage: UsageLine[] | undefined
     let images: Extract<ChatEvent, { type: 'image-done' }>[] | undefined
+    let imageUsage: UsageLine[] | undefined
     // Only a read-back that says it has ended confirms it (not the cancel's answer alone).
     let confirmed = false
     try {
@@ -5713,6 +5740,7 @@ export class ChatService {
         image = r.image || e.image
         usage = e.usage ?? undefined
         images = e.images
+        imageUsage = e.imageUsage
       }
     } catch {
       // As above.
@@ -5720,13 +5748,17 @@ export class ChatService {
     return {
       progress: { endedAt, outBytes: r.outBytes, image },
       ...(usage ? { usage } : {}),
-      ...(images?.length ? { images } : {}),
+      ...(images?.length ? { images, imageUsage } : {}),
       ...(confirmed ? {} : { unconfirmed: true })
     }
   }
 
   /** Ask a provider what a request that may have been charged really cost (after a restart). */
-  private async askLate(job: JobRecord): Promise<void> {
+  private async askLate(
+    job: JobRecord,
+    /** It was closed just now (an older entry, closed before 1.12.1, only counts real usage). */
+    closing = false
+  ): Promise<void> {
     const p = this.d.registry.get(job.provider)
     if (!p?.chat?.ended || !job.handle) return
     try {
@@ -5740,10 +5772,11 @@ export class ChatService {
       // Its chat or message isn't in the records: its cost still counts
       // (there's nowhere to save images).
       const gone = await this.orphaned(job)
-      if (e && !e.running && e.usage) await this.chargeLate(job, e.usage, undefined, gone)
+      if (e && !e.running && (e.usage || closing || job.cancelPending))
+        await this.settleEnded(job, e.usage, undefined, gone)
       // One you stopped: the images it finished are saved (paid for); it stays stopped.
       if (!gone && e && !e.running && (job.imagesOwed || (job.stopRequested && e.images?.length)))
-        await this.saveStoppedImages(job.id, e.images ?? [])
+        await this.saveStoppedImages(job.id, e.images ?? [], e.imageUsage)
       // Only a read-back that says it has ended stops the tries. Still running,
       // or it can't say (null: not found there): tried again at the next start.
       if (job.cancelPending && e && !e.running) await this.d.jobs.setCancelPending(job.id, false)
@@ -5753,25 +5786,37 @@ export class ChatService {
   }
 
   /**
-   * What a request that may have been charged really cost, as its provider
-   * reported it later: counted (once, by its journal id, on the day it was
-   * sent) in the ledger and its reply, and what was held for it goes. A price
-   * that isn't known, or a reply that's gone, leaves the hold as it is.
+   * A chat request that ended and may have been charged is settled here, however
+   * it ended (Stop, a failure, a restart, read back later; 1.12.1): at what its
+   * provider reported, when that's whole; otherwise, for a provider that
+   * settles so (ChatOps.settlesHeld), at what's held for it, and the reply
+   * says so. For one your Stop cut off, that's what it can have cost by then
+   * (0.6.1, stoppedHold); for any other end, its whole hold. Counted once, by
+   * its journal id, on the day it was sent, in the ledger and its reply, and
+   * its hold goes. A price that isn't known, or a reply that's gone, leaves
+   * the hold as it is. (A reply that finished normally is settled in runChat,
+   * by the same rule.)
    */
-  private chargeLate(
+  private settleEnded(
     job: JobRecord,
-    usage: UsageLine[],
+    /** null: not reported, or not whole. */
+    usage: UsageLine[] | null,
     rt?: Runtime,
     /** Its chat or message isn't in the records: counted in the ledger alone. */
     gone = false
   ): Promise<void> {
     return this.paid.locked(`late:${job.id}`, async () => {
       const now = this.d.jobs.get(job.id)
-      if (!now?.maybeCharged) return
-      // An image that started but isn't in the usage: not the whole cost (the hold stays).
-      if ((now.imageStarted || now.progress?.image) && !usage.some((l) => l.category === 'image'))
-        return
-      const cost = costOf(usage, this.d.registry.prices())
+      if (!now?.maybeCharged || now.op !== 'chat') return
+      const provider = this.d.registry.get(now.provider)
+      // An image that started but isn't in the usage: not the whole cost.
+      const whole =
+        !!usage &&
+        (!(now.imageStarted || now.progress?.image) || usage.some((l) => l.category === 'image'))
+      if (!whole && !(provider?.chat?.settlesHeld && now.hold)) return
+      const cost = whole
+        ? costOf(usage, this.d.registry.prices())
+        : heldAs(now.hold!, 'chat', now.provider, now.model)
       if (cost.unknown) return
       if (gone) {
         await this.paid.chargeGone(job, cost, job.createdAt)
@@ -5782,6 +5827,12 @@ export class ChatService {
       const r = rt ?? (await this.open(job.sessionId, (m) => m.id === job.messageId))
       if (!r.log.get(job.messageId)) return
       await this.paid.charge(job.sessionId, r, job.messageId, job.id, cost, job.createdAt)
+      const said = `${provider?.info.label} didn’t report what this reply used, so what was held for it is counted.`
+      if (!whole)
+        this.patch(job.sessionId, r, job.messageId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []).filter((n) => n !== said), said]
+        }))
       await r.log.flush()
       await this.d.jobs.chargedLate(job.id, cost)
       this.d.spend.release(maybeKey(job.id))

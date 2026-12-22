@@ -303,8 +303,9 @@ describe('a resumed reply OpenAI keeps queued (fake server)', () => {
     expect(a.notices ?? []).not.toContain(QUEUED_NOTE)
     expect(calls(h!, CANCELS)).toBe(1)
     expect(calls(h!, POSTS)).toBe(1)
-    // Its hold stays what Stop keeps for it (the note changes nothing there).
-    expect(h!.spend.today().reserved).toBeCloseTo(roundOf(h!, asstId)!.hold ?? job.hold!, 9)
+    // What Stop keeps for it is counted (1.12.1; the note changes nothing there).
+    expect(h!.spend.today().spent).toBeCloseTo(roundOf(h!, asstId)!.hold ?? job.hold!, 9)
+    expect(h!.spend.today().reserved).toBe(0)
   })
 
   it('stopped, then the app closed before the stop finished: at the next start it’s stopped without the note', async () => {

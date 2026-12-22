@@ -23,9 +23,15 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   that step, plus what's new (never less than before): what an earlier step's
   tools returned was missed after the app was closed and reopened in the
   middle of a reply.
-- An OpenAI reply that comes back without its whole usage (its input and
-  output tokens) counts what was held for it, and says so, as for a custom
-  endpoint. It counted $0 before, and its hold was let go.
+- **An OpenAI reply that ends without its whole usage** (its input and output
+  tokens), however it ends, is counted at what was held for it, once, and
+  says so, as for a custom endpoint. Finished, it counted $0 before and its
+  hold was let go; stopped, failed or cut off by the app closing, it was held
+  for that day only and never in the month's spend. One you stopped counts
+  what it can have cost by then (its input, and at most 2,000 output tokens
+  for each second it ran, as held since 0.6.1); any other counts all that was
+  held. What the image tool reported still gives its images their own cost
+  (in the gallery and exports), never counted twice.
 - **A failed or stopped reply is never missing from the next message.** With
   OpenAI chat models, what such a reply had said or made (an image, say)
   could silently be left out of what the chat model got next.
@@ -74,6 +80,13 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   tokens for it: its next step is sent from the app's copy, which doesn't
   have what the earlier steps' tools returned; the model may ask for it
   again (each call goes through the gate).
+- What's counted for an OpenAI reply without usage is the app's upper
+  estimate, so it can be more than OpenAI charges, above all with the daily
+  cap on (the whole hold is the most the reply could cost: about $0.64 on
+  GPT-6.2 Sol). It stays in the month's spend. Match my balance in Settings →
+  Billing & budget corrects the credit.
+- Replies stopped or cut off before 1.12.1 stay as they were (held for their
+  day only, unless OpenAI reports their usage).
 - Without the provider's words, a refused image or video says less about why
   (its kind and HTTP status), and the chat model can't correct itself from
   them. Send the prompt in Direct mode to see them: an error on a reply

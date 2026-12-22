@@ -151,7 +151,9 @@ describe('M1: quitting while a background reply’s id is on its way', () => {
     await h.chat.recover()
     const job = roundOf(h, asstId)!
     expect(job.state).toBe('failed')
-    expect(job.maybeCharged).toBe(true)
+    // Nothing can say what it cost: its whole hold is counted (1.12.1).
+    expect(job.maybeCharged).toBeUndefined()
+    expect(job.settle?.cost.usd).toBeCloseTo(job.hold!, 9)
     const a = (await h.messages(sid)).find((m) => m.id === asstId)!
     expect(a.status).toBe('interrupted')
     expect(a.charged).toBe('maybe')
