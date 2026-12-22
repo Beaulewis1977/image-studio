@@ -79,6 +79,9 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   them. Send the prompt in Direct mode to see them: an error on a reply
   itself (not on a card) still shows the provider's own words, on the phone
   too.
+- The prompt on an image or video card, like a reply, can quote what the AI
+  read from your files, and shows on your paired phone with the rest of the
+  chat (a file card's content never does).
 - Cards saved before 1.12.1 keep the text they had.
 - If the app closes in the moment between writing an attached file's copy
   and saving its record, the copy stays in the data folder unrecorded.
