@@ -26,7 +26,7 @@ import type { Database } from '../services/db'
 import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
-import { oneCopyAtATime, reusable, saveCopy } from './save-copy'
+import { firstReusable, oneCopyAtATime, reusable, saveCopy } from './save-copy'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
 import { sniffDocument } from './documents'
 import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
@@ -148,13 +148,16 @@ export class UploadStore {
     if (doc) return this.addDocument(bytes, displayName(name), doc)
     const facts = this.check(bytes)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    // The same file attached again: the copy the app already has.
-    const had = this.d.db.assets
-      .list()
-      .find((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom)
-    // The copy the app has, when its file is there (otherwise a new upload:
-    // nothing is ever written over a file).
-    if (had && (await this.reusable(had))) {
+    // The same file attached again: a copy the app has whose file is there
+    // (otherwise a new upload: nothing is ever written over a file).
+    const had = await firstReusable(
+      this.d.db,
+      this.d.db.assets
+        .list()
+        .filter((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom),
+      (m) => new UploadError(m)
+    )
+    if (had) {
       // Its record gets today's findings (location found by a newer check, say).
       if (JSON.stringify(had.facts) !== JSON.stringify(facts)) {
         const fresh = { ...had, facts }
@@ -287,7 +290,7 @@ export class UploadStore {
     for (const x of made) {
       // Its file gone or not readable as an image: a new one is made.
       const facts = await this.refreshFacts(x.id)
-      if (facts && !facts.location && (await this.reusable(x)))
+      if (facts && !facts.location && (await reusable(this.d.db, x, (m) => new UploadError(m))))
         return { asset: this.d.db.assets.get(x.id) ?? x, facts }
     }
     const r = removeLocation(await this.bytesOf(a))
@@ -299,10 +302,6 @@ export class UploadStore {
       derivedFrom: { assetId, changes: ['no-location'], removed: r.removed }
     })
     return { asset, facts }
-  }
-
-  private reusable(a: Asset): Promise<boolean> {
-    return reusable(this.d.db, a, (m) => new UploadError(m))
   }
 
   /** The copies the app already made of this image with these changes. */
@@ -356,9 +355,14 @@ export class UploadStore {
       if (Math.abs(r0 - r1) / r0 > 0.02) throw new UploadError('The smaller copy changed shape.')
     } else if (facts.width !== w0 || facts.height !== h0)
       throw new UploadError('The PNG copy isn’t the same size as the image.')
-    for (const x of this.copiesOf(assetId, changes))
-      if (x.width === facts.width && x.height === facts.height && (await this.reusable(x)))
-        return { asset: x, facts: x.facts! }
+    const made = await firstReusable(
+      this.d.db,
+      this.copiesOf(assetId, changes).filter(
+        (x) => x.width === facts.width && x.height === facts.height
+      ),
+      (m) => new UploadError(m)
+    )
+    if (made) return { asset: made, facts: made.facts! }
     const asset = await this.write(bytes, facts, {
       name: a.originalName ?? `${a.name}.${a.format}`,
       sha256: createHash('sha256').update(bytes).digest('hex'),

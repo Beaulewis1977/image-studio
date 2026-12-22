@@ -145,6 +145,22 @@ describe('a copy the app made before (without location, a PNG copy, a smaller on
   }
 })
 
+describe('the same file attached again after its copy went missing (Codex round 2)', () => {
+  for (const [what, attach] of KINDS.filter(([w]) => w === 'an image' || w === 'an audio file'))
+    it(`${what}: replaced once, and that copy is used from then on`, async () => {
+      const first = await attach()
+      expect((await attach()).id).toBe(first.id)
+      await unlink(first.path)
+      const second = await attach()
+      expect(second.id).not.toBe(first.id)
+      // The older record, its file gone, never hides the copy that's there.
+      expect((await attach()).id).toBe(second.id)
+      expect((await attach()).id).toBe(second.id)
+      expect(await files()).toHaveLength(1)
+      expect(copies()).toHaveLength(2)
+    })
+})
+
 describe('the same file attached twice at once', () => {
   it('is one copy', async () => {
     const [a, b] = await Promise.all([c.h.uploads.add(PNG, 'a.png'), c.h.uploads.add(PNG, 'b.png')])

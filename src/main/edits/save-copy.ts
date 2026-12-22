@@ -54,6 +54,20 @@ export async function reusable(
   return true
 }
 
+/**
+ * The first of the app's copies of one thing that may be used again, or
+ * undefined (make a new one): an older record whose file is gone never hides
+ * a newer copy that's there.
+ */
+export async function firstReusable(
+  db: Database,
+  copies: readonly Asset[],
+  fail: (message: string) => Error
+): Promise<Asset | undefined> {
+  for (const c of copies) if (await reusable(db, c, fail)) return c
+  return undefined
+}
+
 /** Write a new copy (`asset.path`) and save its record; see above. `fail`: the error thrown when it can't be. */
 export async function saveCopy(
   db: Database,

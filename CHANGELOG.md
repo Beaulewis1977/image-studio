@@ -51,7 +51,9 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   attached twice at once is one copy.
 - A copy the app made before (without location, a PNG copy, a smaller one) is
   used again only while its file is there and its record is saved; a missing
-  one is made again.
+  one is made again. The same for an image or audio file attached again: a
+  missing copy is replaced once, and later attaches use that one (before,
+  each attach made another).
 - **What Google keeps:** 55 days was right, but the app cited the wrong page
   for it, and PRIVACY.md and the README said Google gives no number. Google's
   abuse monitoring page does: prompts, their context and the output, 55 days
@@ -83,8 +85,8 @@ without its record; and small fixes. No new dependencies, hosts or settings.
 - What's counted for an OpenAI reply without usage is the app's upper
   estimate, so it can be more than OpenAI charges, above all with the daily
   cap on (the whole hold is the most the reply could cost: about $0.64 on
-  GPT-6.2 Sol). It stays in the month's spend. Match my balance in Settings →
-  Billing & budget corrects the credit.
+  GPT-6.2 Sol). It stays in the month's spend. "Match my balance" on the
+  Billing page corrects the credit.
 - Replies stopped or cut off before 1.12.1 stay as they were (held for their
   day only, unless OpenAI reports their usage).
 - Without the provider's words, a refused image or video says less about why

@@ -55,7 +55,7 @@ import {
   type SvgFrameRenderer
 } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
-import { oneCopyAtATime, reusable, saveCopy } from '../edits/save-copy'
+import { firstReusable, oneCopyAtATime, saveCopy } from '../edits/save-copy'
 import { displayName, UPLOADS_DIR } from '../edits/uploads'
 import {
   AUDIO_EXTS,
@@ -637,12 +637,14 @@ export class ConvertService {
     // The copy the app has, when its file is there (otherwise a new upload:
     // nothing is ever written over a file). Its record may still wait to be
     // saved (edits/save-copy.ts): used only once it is.
-    const existing = async (): Promise<Asset | undefined> => {
-      const had = this.d.db.assets
-        .list()
-        .find((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256)
-      return had && (await reusable(this.d.db, had, (m) => new RecipeError(m))) ? had : undefined
-    }
+    const existing = (): Promise<Asset | undefined> =>
+      firstReusable(
+        this.d.db,
+        this.d.db.assets
+          .list()
+          .filter((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256),
+        (m) => new RecipeError(m)
+      )
     const had = await oneCopyAtATime(this.d.db, existing)
     if (had) return had
     if (this.d.ffmpeg.status().state !== 'ready')
