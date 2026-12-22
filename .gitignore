@@ -62,5 +62,8 @@ docs/advisor-handoff.md
 docs/advisor-history.md
 docs/batch-plan.md
 
+# The owner's private names for the screenshots' check (scripts/shot-guard.cjs).
+scripts/private-names.local.txt
+
 # The owner's Phase 14 planning notes (local only).
 image-studio-phase-14/
