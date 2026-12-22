@@ -44,13 +44,6 @@ version).
 
 - Git history, older releases and pull requests still hold what was moved
   (history isn't rewritten).
-- Found while checking the docs: Google's pages (checked 2026-12-19) give no
-  number of days for the abuse-monitoring logs of paid-tier requests (its
-  terms say "for a limited period of time"). The 55 days in the app's file
-  card and in Settings → Video & animation (and in CLAUDE.md and the notes
-  of 1.2.0 and 1.12.0) is how long Google keeps stored interactions, which the app never
-  uses (it sends store: false). The app's wording isn't changed here (that's
-  a code change); PRIVACY.md has the current wording.
 
 ## 1.12.0: The AI can read your folders (when you say so)
 

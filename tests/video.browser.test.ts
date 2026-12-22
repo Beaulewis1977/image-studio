@@ -50,7 +50,9 @@ describe('Google video', () => {
       await block.waitFor()
       await expect.poll(() => block.locator('[data-video-notes]').textContent()).toMatch(/SynthID/)
       expect(await block.textContent()).toMatch(/store: false/)
-      expect(await block.textContent()).toMatch(/abuse-monitoring logs/)
+      expect(await block.textContent()).toMatch(
+        /abuse monitoring still keeps prompts and responses for 55 days/
+      )
       expect(await block.textContent()).not.toMatch(/keeps nothing/)
       expect(await block.textContent()).not.toMatch(/Logs retention/)
       // From the real-data check: a 3 s clip timed at each, longer lengths estimated from it.

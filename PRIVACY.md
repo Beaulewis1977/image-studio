@@ -33,10 +33,11 @@ Sources: [Your data](https://developers.openai.com/api/docs/guides/your-data), [
 
 ### Google (Gemini API)
 
-Sources: [Gemini API terms](https://aistudio.google.com/docs/terms), [Interactions overview](https://aistudio.google.com/docs/interactions-overview), [Logs policy](https://aistudio.google.com/docs/logs-policy), [Billing](https://aistudio.google.com/docs/billing) (checked 2026-12-19).
+Sources: [Gemini API terms](https://aistudio.google.com/docs/terms), [Abuse monitoring](https://aistudio.google.com/docs/usage-policies), [Interactions overview](https://aistudio.google.com/docs/interactions-overview), [Logs policy](https://aistudio.google.com/docs/logs-policy), [Billing](https://aistudio.google.com/docs/billing) (checked 2026-12-19).
 
 - **Stored interactions:** the app sends `store: false` on every Gemini request (chat, images and video), so Google doesn't keep them for later turns; the app sends the conversation from its own copy each time. (Stored interactions would otherwise be kept 55 days on the paid tier and 1 day on the free tier.)
-- **Paid tier:** "Google doesn't use your prompts ... or responses to improve our products"; Google logs prompts and responses "for a limited period of time, solely for detecting and preventing violations" of its Prohibited Use Policy. The terms give no number of days.
+- **Paid tier:** "Google doesn't use your prompts ... or responses to improve our products"; Google logs prompts and responses "for a limited period of time, solely for detecting and preventing violations" of its Prohibited Use Policy.
+- **Abuse monitoring:** Google's [abuse monitoring page](https://aistudio.google.com/docs/usage-policies) (checked 2026-12-22) gives the time: it keeps prompts, any context sent with them and the output "for fifty-five (55) days", whatever `store` says.
 - **Free tier:** Google uses what you send "to provide, improve, and develop Google products", and "human reviewers may read, annotate, and process your API input and output". Use a key from a project with billing (the paid tier). In the European Economic Area, Switzerland and the UK, Google's terms apply the paid tier's data rules to unpaid use too.
 - **AI Studio's logs:** separate from abuse monitoring, AI Studio can keep logs of a project's requests (55 days by default; 7, 14, 28 or 55). Google says logging is on by default for Generate Content calls in projects created on or after October 26, 2026. The app uses the Interactions API; check your project's logs settings in AI Studio.
 - Every Nano Banana image and Gemini Omni video carries Google's invisible SynthID watermark.

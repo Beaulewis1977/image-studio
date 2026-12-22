@@ -1249,7 +1249,9 @@ describe('every provider gets exactly what the card showed', () => {
     await e.h.chat.send(s.id, e.h.draft(ask, { chatModel: GEMINI_CHAT }))
     const { a, t } = await cardIn(e, s.id, READ_FILE, 'waiting')
     expect(t.file).toMatchObject({ to: expect.stringMatching(/^Google/) })
-    expect(t.file!.keeps).toMatch(/store: false.*55 days/)
+    expect(t.file!.keeps).toMatch(
+      /store: false.*abuse monitoring keeps prompts and responses for 55 days\.$/
+    )
     const text = (e.previews.get(t.confirm!.card!) as { text: string }).text
     await e.h.ok(s.id, a.id, t.key)
     await e.h.idle(s.id)
