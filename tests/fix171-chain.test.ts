@@ -81,7 +81,7 @@ describe('buildBody: what a continued step sends', () => {
       lastKey: 'u1',
       count: 1,
       at: Date.now(),
-      data: { responseId: 'resp_1', stored: true, instructions: undefined },
+      data: { responseId: 'resp_1', stored: true, tokens: 50, instructions: undefined },
       ...state
     }
   })
@@ -106,7 +106,7 @@ describe('buildBody: what a continued step sends', () => {
       // Expired: older than the 29 days the app trusts.
       await withHash(req({ at: Date.now() - 30 * 86_400_000 })),
       // Not stored at OpenAI (resumable replies were off): it can't be continued.
-      await withHash(req({ data: { responseId: 'resp_1', stored: false } })),
+      await withHash(req({ data: { responseId: 'resp_1', stored: false, tokens: 50 } })),
       // Another model, or other instructions.
       await withHash(req({ model: 'gpt-6.2-sol' })),
       req()

@@ -428,6 +428,15 @@ export interface ChatOps {
    * Absent: the last round's note is kept.
    */
   noteAfterTools?(req: ChatRequest): ChatState | undefined
+  /**
+   * What the provider still has for this request, when it goes on from a
+   * stored response (1.12.1): every token of it is billed as input again, and
+   * it can hold more than the app's copy (an earlier step's tool results after
+   * a restart, the model's reasoning). `tokens`: as the provider reported them;
+   * `from`: the first context item they may not count. Absent, or undefined:
+   * the request is sent whole from the app's copy.
+   */
+  carried?(req: ChatRequest): { tokens: number; from: number } | undefined
   /** Pick up a turn after a restart (absent: the provider can't). `req`: the turn, rebuilt from the app's copy. */
   resume?(handle: JobHandle, req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
   /** Stop it at the provider too, where the provider allows it. */

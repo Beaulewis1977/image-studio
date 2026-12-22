@@ -2745,11 +2745,6 @@ export class ChatService {
     return this.d.settings().spending.dailyCap.enabled
   }
 
-  /** What a chat request holds, for an upper bound (UTF-8 bytes, items, images with their sizes). */
-  private requestBound(req: ChatRequest): RequestSize {
-    return requestBound(req, (id) => this.dims(id))
-  }
-
   private dims(assetId: string): ImageDims {
     const a = this.d.db.assets.get(assetId)
     return { width: a?.width, height: a?.height }
@@ -2773,17 +2768,29 @@ export class ChatService {
   /**
    * A chat request's upper bound for the daily cap (its input, and the output
    * price per token), or null when the provider gives none. Never with the
-   * built-in image tool: with the cap on it isn't used (see native()).
+   * built-in image tool: with the cap on it isn't used (see native()). One
+   * that goes on from the provider's stored response (1.12.1): the larger of
+   * the app's copy and what that response holds with the new items.
    */
   private roundBound(send: SendOptions, req: ChatRequest): Cost | null {
-    const size = this.requestBound(req)
-    const est = this.d.registry.get(send.chatModel.provider)?.estimate
-    if (!est?.chatBound) return null
-    const lines = est.chatBound(send.chatModel.model, size)
-    // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
-    // so the daily cap stops it.
-    if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
-    return costOf(lines, this.d.registry.prices(), true)
+    const provider = this.d.registry.get(send.chatModel.provider)
+    const bound = provider?.estimate.chatBound
+    if (!bound) return null
+    const sized = (r: ChatRequest, tokens = 0): Cost => {
+      const size = requestBound(r, (id) => this.dims(id))
+      // A byte counts as a token there, so reported tokens add as they are.
+      const lines = bound(send.chatModel.model, { ...size, bytes: size.bytes + tokens })
+      // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
+      // so the daily cap stops it.
+      return lines
+        ? costOf(lines, this.d.registry.prices(), true)
+        : { lines: [], usd: 0, unknown: true, estimated: true }
+    }
+    const whole = sized(req)
+    const has = provider?.chat?.carried?.(req)
+    if (!has || whole.unknown) return whole
+    const chained = sized({ ...req, context: req.context.slice(has.from) }, has.tokens)
+    return chained.unknown || chained.usd > whole.usd ? chained : whole
   }
 
   /**
@@ -2904,7 +2911,8 @@ export class ChatService {
   /**
    * What the next chat request is likely to cost (with the built-in image, when
    * it's on): sized from the request itself, with every tool call, tool result
-   * and image in it (not just what the chat shows).
+   * and image in it (not just what the chat shows), and never less than what
+   * the provider's stored response holds with the new items (1.12.1).
    */
   private roundEstimate(
     send: SendOptions,
@@ -2915,13 +2923,23 @@ export class ChatService {
     animate = false
   ): Cost {
     const size = requestSize(req)
-    const raw = this.chatLines(
-      send.chatModel,
-      size.chars + 2000,
-      size.images,
-      size.files,
-      req.maxOutputTokens
-    ).lines
+    const linesFor = (s: ReturnType<typeof requestSize>, tokens = 0): UsageLine[] | null =>
+      this.chatLines(
+        send.chatModel,
+        // About 4 characters a token, as the providers' estimates count.
+        s.chars + 2000 + tokens * 4,
+        s.images,
+        s.files,
+        req.maxOutputTokens
+      ).lines
+    const has = this.d.registry.get(send.chatModel.provider)?.chat?.carried?.(req)
+    const usd = (l: UsageLine[] | null): number =>
+      l ? costOf(l, this.d.registry.prices(), true).usd : 0
+    const whole = linesFor(size)
+    const chained = has
+      ? linesFor(requestSize({ ...req, context: req.context.slice(has.from) }), has.tokens)
+      : null
+    const raw = usd(chained) > usd(whole) ? chained : whole
     // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
     const lines = raw && animate ? animateWorst(raw) : raw
     let cost: Cost = lines
@@ -3722,7 +3740,11 @@ export class ChatService {
       }))
     const usage: UsageLine[] = []
     let toolCost = ZERO_COST
-    let usedTools = false
+    // A reply picked up after a restart goes on from the step it was in.
+    const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
+    // The app's tools ran in this reply: before a restart too (a later step
+    // only comes after them), so its provider note is never kept (1.12.1).
+    let usedTools = stepBase > 0
     // The app's tools ran and no later step has answered them yet: a reply
     // that ends now ends right after its tools.
     let afterTools = false
@@ -3740,8 +3762,6 @@ export class ChatService {
       const closing = provider.chat?.noteAfterTools?.(req)
       if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
     }
-    // A reply picked up after a restart goes on from the step it was in.
-    const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
     for (let round = 0; round < maxRounds; round++) {
       // The step images made now are recorded with ("What was sent"), kept on
       // the reply too (a request picked up after a restart keeps its step).

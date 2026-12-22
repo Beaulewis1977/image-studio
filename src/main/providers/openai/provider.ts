@@ -29,6 +29,7 @@ import {
 import type { NewModel } from '@shared/new-models'
 import {
   cancelChat,
+  chainCarried,
   endedChat,
   resumeChat,
   runChat as runStream,
@@ -277,6 +278,7 @@ export class OpenAIProvider implements Provider {
   }
 
   readonly chat = {
+    carried: (req: ChatRequest) => chainCarried(req),
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))
