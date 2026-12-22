@@ -43,6 +43,9 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   exactly the bytes it wrote) and says nothing was attached. Your own file is
   never touched, and generated images are never removed. The same file
   attached twice at once is one copy.
+- A copy the app made before (without location, a PNG copy, a smaller one) is
+  used again only while its file is there and its record is saved; a missing
+  one is made again.
 - **What Google keeps:** 55 days was right, but the app cited the wrong page
   for it, and PRIVACY.md and the README said Google gives no number. Google's
   abuse monitoring page does: prompts, their context and the output, 55 days

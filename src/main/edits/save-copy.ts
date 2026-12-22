@@ -9,6 +9,7 @@
 // and are never removed (image-store.ts).
 
 import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Asset } from '@shared/entities'
 import { mayDelete, removeFile, Uses } from '../core/delete-check'
@@ -33,6 +34,24 @@ export function oneCopyAtATime<T>(db: Database, fn: () => Promise<T>): Promise<T
     run.catch(() => undefined)
   )
   return run
+}
+
+/**
+ * May a copy the app made before be used again? Only while its file is there
+ * (false: the caller makes it again; nothing is ever written over a file),
+ * and only once its record is saved: it may still be waiting to be.
+ */
+export async function reusable(
+  db: Database,
+  copy: Asset,
+  fail: (message: string) => Error
+): Promise<boolean> {
+  if (!(await stat(copy.path).catch(() => null))?.isFile()) return false
+  await db.assets.flush().catch((err: Error) => {
+    log.warn(`A copy’s record couldn’t be saved: ${err.message}`)
+    throw fail(COPY_NOT_SAVED)
+  })
+  return true
 }
 
 /** Write a new copy (`asset.path`) and save its record; see above. `fail`: the error thrown when it can't be. */

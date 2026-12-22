@@ -55,7 +55,7 @@ import {
   type SvgFrameRenderer
 } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
-import { oneCopyAtATime, saveCopy } from '../edits/save-copy'
+import { oneCopyAtATime, reusable, saveCopy } from '../edits/save-copy'
 import { displayName, UPLOADS_DIR } from '../edits/uploads'
 import {
   AUDIO_EXTS,
@@ -641,9 +641,7 @@ export class ConvertService {
       const had = this.d.db.assets
         .list()
         .find((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256)
-      if (!had || !(await stat(had.path).catch(() => null))?.isFile()) return undefined
-      await this.d.db.assets.flush()
-      return had
+      return had && (await reusable(this.d.db, had, (m) => new RecipeError(m))) ? had : undefined
     }
     const had = await oneCopyAtATime(this.d.db, existing)
     if (had) return had

@@ -2,12 +2,13 @@
 // record, are saved together or not at all. Real files in a temp folder, the
 // fake ffmpeg ($0). Your own file is never touched.
 
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Asset } from '../src/shared/entities'
 import { COPY_NOT_SAVED } from '../src/main/edits/save-copy'
 import { encodePng } from '../src/main/fixtures/png'
+import { photo } from './edit-fixtures'
 import { convertHarness, type ConvertHarness } from './convert-harness'
 import { makeTemp, removeTemp } from './helpers'
 
@@ -99,6 +100,49 @@ describe('the record can’t be saved', () => {
     expect(await files()).toHaveLength(1)
     expect((await c.h.uploads.add(PNG, 'mine.png')).asset.id).toBe(first.id)
   })
+})
+
+describe('a copy the app made before (without location, a PNG copy, a smaller one)', () => {
+  const original = async (): Promise<string> =>
+    (await c.h.uploads.add(photo(20, 10, { gps: true }), 'gps.png')).asset.id
+  const DERIVED: [string, (id: string) => Promise<Asset>][] = [
+    ['without location', async (id) => (await c.h.uploads.withoutLocation(id))!.asset],
+    ['a PNG copy', async (id) => (await c.h.uploads.addCopy(id, PNG, ['png'])).asset],
+    [
+      'a smaller copy',
+      async (id) =>
+        (
+          await c.h.uploads.addCopy(
+            id,
+            encodePng(10, 5, () => [1, 2, 3, 255]),
+            ['smaller']
+          )
+        ).asset
+    ]
+  ]
+  for (const [what, make] of DERIVED) {
+    it(`${what}: used again while its file is there, made again once it’s gone`, async () => {
+      const id = await original()
+      const first = await make(id)
+      expect((await make(id)).id).toBe(first.id)
+      await unlink(first.path)
+      const again = await make(id)
+      expect(again.id).not.toBe(first.id)
+      expect((await readFile(again.path)).length).toBeGreaterThan(0)
+      expect(await onDisk()).toContain(again.id)
+      // The older record (its file gone) never comes back before it.
+      expect((await make(id)).id).toBe(again.id)
+    })
+
+    it(`${what}: used again only once its record is saved`, async () => {
+      const id = await original()
+      const first = await make(id)
+      failOnce()
+      await expect(make(id)).rejects.toThrow(COPY_NOT_SAVED)
+      expect(await readFile(first.path)).toBeTruthy()
+      expect((await make(id)).id).toBe(first.id)
+    })
+  }
 })
 
 describe('the same file attached twice at once', () => {
