@@ -34,7 +34,10 @@ electronFuses:
   onlyLoadAppFromAsar: true
   # No cookies are kept, so this costs nothing; on for any that ever are.
   enableCookieEncryption: true
+# Next to the app (check-asar.cjs fails the build if either is missing).
 extraFiles:
+  - from: LICENSE
+    to: LICENSE.txt
   - from: THIRD_PARTY_NOTICES
     to: THIRD_PARTY_NOTICES.txt
 win:

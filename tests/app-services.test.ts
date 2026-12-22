@@ -1,7 +1,7 @@
 // The models service (connection test, cache), fixtures mode's sample data
 // and path masking, Back / Forward history, and the packaging check.
 
-import { readFile } from 'node:fs/promises'
+import { copyFile, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -219,8 +219,9 @@ describe('Back / Forward history', () => {
 
 describe('packaging', () => {
   const require = createRequire(import.meta.url)
-  const { unexpectedEntries } = require('../scripts/check-asar.cjs') as {
+  const { unexpectedEntries, missingLicenses } = require('../scripts/check-asar.cjs') as {
     unexpectedEntries: (l: string[]) => string[]
+    missingLicenses: (dir: string) => string[]
   }
   it('app.asar may only hold the built app', () => {
     expect(
@@ -239,6 +240,24 @@ describe('packaging', () => {
         '/out/notes.txt'
       ])
     ).toHaveLength(4)
+  })
+  it('the license and the notices go next to the app, or the build fails (1.12.1)', async () => {
+    const root = resolve(import.meta.dirname, '..')
+    const yml = await readFile(join(root, 'electron-builder.yml'), 'utf8')
+    const block = /\nextraFiles:\n((?: {2}.*\n)+)/.exec(yml)![1]
+    const files = [...block.matchAll(/- from: (\S+)\n {4}to: (\S+)/g)].map((m) => [m[1], m[2]])
+    expect(files).toEqual([
+      ['LICENSE', 'LICENSE.txt'],
+      ['THIRD_PARTY_NOTICES', 'THIRD_PARTY_NOTICES.txt']
+    ])
+    const packed = await makeTemp('app-licenses')
+    try {
+      expect(missingLicenses(packed)).toEqual(['LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'])
+      for (const [from, to] of files) await copyFile(join(root, from), join(packed, to))
+      expect(missingLicenses(packed)).toEqual([])
+    } finally {
+      await removeTemp(packed)
+    }
   })
   it('electron-builder packs only out/ and runs the check', async () => {
     const yml = await readFile(resolve(import.meta.dirname, '..', 'electron-builder.yml'), 'utf8')

@@ -385,7 +385,7 @@ Bug reports are welcome: open an issue with the app version (**Settings → Adva
 
 ## License and notices
 
-[MIT](LICENSE), copyright © 2026 Beau Lewis.
+[MIT](LICENSE), copyright © 2026 Beau Lewis. It's installed with the app as `LICENSE.txt`.
 
 Parts are adapted from the author's [Claude Session Dashboard](https://github.com/Beaulewis1977/claude-session-dashboard) (MIT). Those parts, Electron and every open-source package bundled into the app (its code, styles and the Inter and JetBrains Mono fonts) are listed with their licenses in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES), which is installed with the app as `THIRD_PARTY_NOTICES.txt`. Electron's and Chromium's own license files (`LICENSE.electron.txt`, `LICENSES.chromium.html`) are installed next to it. ffmpeg isn't bundled: it's downloaded only if you agree (an LGPL v3 build, with its own license files) or you use your own.
 

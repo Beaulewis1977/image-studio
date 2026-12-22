@@ -4,9 +4,11 @@
 // app (out/main, out/preload, out/renderer), its package.json and the icon.
 // Anything else (a log or notes file left in out/, a node_modules folder,
 // source maps, the fake second provider's chunk) fails the build, before an
-// installer is made. Tested in
-// tests/check-asar.test.ts.
+// installer is made. So does a missing license: LICENSE.txt and
+// THIRD_PARTY_NOTICES.txt go next to the app (1.12.1). Tested in
+// tests/app-services.test.ts.
 
+const { statSync } = require('node:fs')
 const { join } = require('node:path')
 
 /** Paths in the asar (as `/a/b`) that are allowed: exact, or a folder and all inside it. */
@@ -29,7 +31,18 @@ function unexpectedEntries(list) {
   return out
 }
 
+/** What must be next to the app: the app's license, and the notices of what's bundled. */
+const LICENSES = ['LICENSE.txt', 'THIRD_PARTY_NOTICES.txt']
+
+/** The license files missing (or empty) in the packaged app's folder. */
+function missingLicenses(dir) {
+  return LICENSES.filter((f) => !statSync(join(dir, f), { throwIfNoEntry: false })?.size)
+}
+
 async function afterPack(context) {
+  const missing = missingLicenses(context.appOutDir)
+  if (missing.length)
+    throw new Error(`Not packed next to the app (electron-builder.yml, extraFiles): ${missing}`)
   const asar = require('@electron/asar')
   const file = join(context.appOutDir, 'resources', 'app.asar')
   const extra = unexpectedEntries(asar.listPackage(file))
@@ -45,3 +58,4 @@ async function afterPack(context) {
 module.exports = afterPack
 module.exports.default = afterPack
 module.exports.unexpectedEntries = unexpectedEntries
+module.exports.missingLicenses = missingLicenses
