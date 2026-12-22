@@ -39,15 +39,19 @@ async function openEndpoints(page: Page): Promise<{ section: Locator; form: Loca
   return { section, form }
 }
 
-/** A new endpoint's card (the list is read again after Add: no limit of its own either). */
+/** The newest endpoint's card (the list is read again after Add: no limit of its own either). */
+async function newCard(section: Locator): Promise<Locator> {
+  const card = section.locator('[data-endpoint]').last()
+  await card.waitFor({ timeout: 0 })
+  return card
+}
+
 async function addEndpoint(page: Page, name: string, base: string): Promise<Locator> {
   const { section, form } = await openEndpoints(page)
   await form.getByLabel('Endpoint name').fill(name)
   await form.getByLabel('Endpoint address').fill(base)
   await form.getByRole('button', { name: 'Add' }).click()
-  const card = section.locator('[data-endpoint]').last()
-  await card.waitFor({ timeout: 0 })
-  return card
+  return newCard(section)
 }
 
 const calls = async (page: Page, name: string): Promise<unknown[][]> =>
@@ -79,8 +83,8 @@ describe('Custom endpoints in Settings', () => {
 
       await form.getByLabel('Endpoint address').fill('https://llm.example.com/v1')
       await form.getByRole('button', { name: 'Add' }).click()
-      const card = section.locator('[data-endpoint="custom-1"]')
-      await card.waitFor()
+      const card = await newCard(section)
+      expect(await card.getAttribute('data-endpoint')).toBe('custom-1')
       expect(await card.textContent()).toContain('Third-party · added by you')
       // Its own key list (the usual one).
       await card.locator('[data-key-list="custom-1"]').waitFor()
