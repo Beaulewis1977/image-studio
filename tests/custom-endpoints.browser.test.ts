@@ -5,9 +5,16 @@
 // for what the page shows (no timers), so it's race-free.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { Page } from 'playwright'
+import type { Locator, Page } from 'playwright'
 import { unavailableReason } from './browser-harness'
-import { closePage, openApp, startApp, stopApp, type Harness } from './browser/setup'
+import {
+  closePage,
+  openApp,
+  settingsArrived,
+  startApp,
+  stopApp,
+  type Harness
+} from './browser/setup'
 
 let h: Harness | undefined
 beforeAll(async () => {
@@ -16,6 +23,32 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopApp(h)
 })
+
+/**
+ * Settings → Custom endpoints, once it's there: Settings puts its sections on
+ * the page one task at a time, and the form comes with the endpoints' list.
+ * Waits for both, with no limit of their own (only the test's): a slow
+ * machine can't fail it (1.12.1).
+ */
+async function openEndpoints(page: Page): Promise<{ section: Locator; form: Locator }> {
+  await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
+  await settingsArrived(page)
+  const section = page.locator('[data-custom-endpoints]')
+  const form = section.locator('[data-endpoint-add]')
+  await form.waitFor({ timeout: 0 })
+  return { section, form }
+}
+
+/** A new endpoint's card (the list is read again after Add: no limit of its own either). */
+async function addEndpoint(page: Page, name: string, base: string): Promise<Locator> {
+  const { section, form } = await openEndpoints(page)
+  await form.getByLabel('Endpoint name').fill(name)
+  await form.getByLabel('Endpoint address').fill(base)
+  await form.getByRole('button', { name: 'Add' }).click()
+  const card = section.locator('[data-endpoint]').last()
+  await card.waitFor({ timeout: 0 })
+  return card
+}
 
 const calls = async (page: Page, name: string): Promise<unknown[][]> =>
   (
@@ -35,11 +68,7 @@ describe('Custom endpoints in Settings', () => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
-      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
-      const section = page.locator('[data-custom-endpoints]')
-      await section.waitFor()
-      const form = section.locator('[data-endpoint-add]')
-      await form.waitFor()
+      const { section, form } = await openEndpoints(page)
 
       // An address the app doesn't allow says why, and adds nothing.
       await form.getByLabel('Endpoint name').fill('LAN box')
@@ -115,15 +144,7 @@ describe('Custom endpoints in Settings', () => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
-      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
-      const section = page.locator('[data-custom-endpoints]')
-      const form = section.locator('[data-endpoint-add]')
-      await form.waitFor()
-      await form.getByLabel('Endpoint name').fill('Prices')
-      await form.getByLabel('Endpoint address').fill('https://prices.example.com/v1')
-      await form.getByRole('button', { name: 'Add' }).click()
-      const card = section.locator('[data-endpoint]').last()
-      await card.waitFor()
+      const card = await addEndpoint(page, 'Prices', 'https://prices.example.com/v1')
       await card.getByLabel('Model id').fill('m1')
       await card.getByRole('button', { name: 'Add chat model' }).click()
       const row = card.locator('[data-endpoint-model="m1"]')
@@ -171,15 +192,7 @@ describe('Custom endpoints in Settings', () => {
     const heldCount = () =>
       page.evaluate(() => (globalThis as unknown as Holds).stub.endpointHold?.length ?? 0)
     try {
-      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
-      const section = page.locator('[data-custom-endpoints]')
-      const form = section.locator('[data-endpoint-add]')
-      await form.waitFor()
-      await form.getByLabel('Endpoint name').fill('Lengths')
-      await form.getByLabel('Endpoint address').fill('https://lengths.example.com/v1')
-      await form.getByRole('button', { name: 'Add' }).click()
-      const card = section.locator('[data-endpoint]').last()
-      await card.waitFor()
+      const card = await addEndpoint(page, 'Lengths', 'https://lengths.example.com/v1')
       await card.getByLabel('Model id').fill('m1')
       await card.getByRole('button', { name: 'Add chat model' }).click()
       const row = card.locator('[data-endpoint-model="m1"]')
@@ -217,15 +230,7 @@ describe('Custom endpoints in Settings', () => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openApp(h)
     try {
-      await page.locator('[data-main-sidebar]').getByRole('button', { name: 'Settings' }).click()
-      const section = page.locator('[data-custom-endpoints]')
-      const form = section.locator('[data-endpoint-add]')
-      await form.waitFor()
-      await form.getByLabel('Endpoint name').fill('Queue')
-      await form.getByLabel('Endpoint address').fill('https://queue.example.com/v1')
-      await form.getByRole('button', { name: 'Add' }).click()
-      const card = section.locator('[data-endpoint]').last()
-      await card.waitFor()
+      const card = await addEndpoint(page, 'Queue', 'https://queue.example.com/v1')
       await card.getByLabel('Model id').fill('q1')
       await card.getByRole('button', { name: 'Add chat model' }).click()
       const row = card.locator('[data-endpoint-model="q1"]')
