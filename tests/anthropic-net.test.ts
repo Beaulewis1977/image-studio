@@ -53,7 +53,7 @@ const thrown = async (p: Promise<unknown>): Promise<ProviderError> =>
 
 describe('the allow-list', () => {
   it('only the API base, never another path of the host or a look-alike', () => {
-    const policy = { bases: [ANTHROPIC_BASE] }
+    const policy = { bases: [], anthropic: ANTHROPIC_BASE }
     expect(ANTHROPIC_BASE).toBe('https://api.anthropic.com/v1')
     expect(policyAllows('https://api.anthropic.com/v1/messages', policy, 'POST')).toBe(true)
     for (const url of [
@@ -67,6 +67,40 @@ describe('the allow-list', () => {
     expect(() => checkApiBase(ANTHROPIC_BASE, true)).toThrow(/fake servers/)
     expect(() => checkApiBase('https://api.anthropic.com/v2', false, ANTHROPIC_BASE)).toThrow(
       NetworkBlockedError
+    )
+  })
+
+  it('exactly POST /messages and GET /models (review 1, 3)', () => {
+    const policy = { bases: [], anthropic: ANTHROPIC_BASE }
+    const ok = (method: string, path: string): boolean =>
+      policyAllows(`${ANTHROPIC_BASE}${path}`, policy, method)
+    expect(ok('POST', '/messages')).toBe(true)
+    expect(ok('GET', '/models?limit=1000&after_id=x')).toBe(true)
+    for (const [method, path] of [
+      ['GET', '/messages'],
+      ['POST', '/models'],
+      ['DELETE', '/models'],
+      ['POST', '/files'],
+      ['GET', '/files'],
+      ['POST', '/messages/batches'],
+      ['POST', '/messages/count_tokens'],
+      ['GET', '/models/claude-opus-5-6'],
+      ['GET', '/organizations/cost_report'],
+      ['POST', '/messages/'],
+      ['POST', '']
+    ])
+      expect([method, path, ok(method, path)]).toEqual([method, path, false])
+    // Your own endpoint there (from before 1.13.0) has its own permission.
+    const mine = { ...policy, userBases: () => [ANTHROPIC_BASE] }
+    expect(policyAllows(`${ANTHROPIC_BASE}/chat/completions`, mine, 'POST')).toBe(true)
+  })
+
+  it('a built-in host is refused as a new endpoint on any port, with a dot at its end too', () => {
+    for (const host of ['api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com'])
+      for (const at of [`${host}:8443`, `${host}.`, `${host.toUpperCase()}.:8443`])
+        expect(() => checkEndpointBase(`https://${at}/v1`)).toThrow(/built-in/)
+    expect(checkEndpointBase('https://api.anthropic.com.example.org/v1')).toBe(
+      'https://api.anthropic.com.example.org/v1'
     )
   })
 

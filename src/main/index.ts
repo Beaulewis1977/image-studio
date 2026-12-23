@@ -324,7 +324,8 @@ async function main(): Promise<void> {
   // The ffmpeg download: only while an install you agreed to runs (never in fixtures mode).
   const toolDownloads = new ToolDownloads()
   policy = {
-    bases: [apiBase, geminiBase, anthropicBase],
+    bases: [apiBase, geminiBase],
+    anthropic: anthropicBase,
     grants,
     ...(layout ? {} : { tools: toolDownloads })
   }
@@ -517,7 +518,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     fakeco = server
     providers.push(new fc.FakecoProvider({ base: server.base, key: fc.FAKECO_KEY }))
     policy = {
-      bases: [apiBase, geminiBase, anthropicBase, checkApiBase(server.base, true)],
+      bases: [apiBase, geminiBase, checkApiBase(server.base, true)],
+      anthropic: anthropicBase,
       grants,
       ...(layout ? {} : { tools: toolDownloads })
     }
@@ -1079,7 +1081,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     ...p,
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
-  policy = withPush(policy ?? { bases: [apiBase, geminiBase, anthropicBase], grants })
+  policy = withPush(policy ?? { bases: [apiBase, geminiBase], anthropic: anthropicBase, grants })
   registerBatchIpc({
     store: batchStore,
     service: batch,

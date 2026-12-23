@@ -41,6 +41,8 @@ export const GEMINI_BASE = `${GEMINI_ORIGIN}/v1beta`
  */
 export const ANTHROPIC_ORIGIN = 'https://api.anthropic.com'
 export const ANTHROPIC_BASE = `${ANTHROPIC_ORIGIN}/v1`
+/** Everything the app may ask of the Claude API's base (hard rule 3): nothing else on it. */
+export const ANTHROPIC_ROUTES = ['POST /messages', 'GET /models']
 /** Every real provider's API origin: a fake server's base may never be one of them. */
 const REAL_ORIGINS = [OPENAI_ORIGIN, GEMINI_ORIGIN, ANTHROPIC_ORIGIN]
 
@@ -105,6 +107,17 @@ export function outboundAllowed(url: string, apiBase: string): boolean {
   )
 }
 
+/** Exactly one of the Claude API's two routes on `base`, with its own method. */
+function anthropicAllowed(url: string, base: string, method: string): boolean {
+  const u = parse(url)
+  const b = parse(base)
+  if (!u || !b || !outboundAllowed(url, base)) return false
+  return ANTHROPIC_ROUTES.includes(`${method.toUpperCase()} ${u.pathname.slice(b.pathname.length)}`)
+}
+
+/** A host as it's reached: any port, and without the dots DNS allows at its end. */
+const hostOf = (url: string): string => new URL(url).hostname.toLowerCase().replace(/\.+$/, '')
+
 type FetchFn = typeof globalThis.fetch
 
 /**
@@ -128,15 +141,16 @@ export function checkUserBase(url: string): string {
 
 /**
  * A custom endpoint's base (Phase 10a): checkUserBase, and never a built-in
- * provider's host (use that provider: its key and checks are its own). In
+ * provider's host, whatever the port (use that provider: its key and checks
+ * are its own). In
  * fixtures mode and tests (`fake`): the local fake servers only. `saved`: an
  * endpoint you already have on the Claude API's host (added before 1.13.0,
  * when it wasn't a built-in provider) keeps working; a new one is refused.
  */
 export function checkEndpointBase(url: string, fake = false, saved = false): string {
   const clean = checkUserBase(url)
-  const origin = new URL(clean).origin
-  if (REAL_ORIGINS.includes(origin) && !(saved && origin === ANTHROPIC_ORIGIN))
+  const host = hostOf(clean)
+  if (REAL_ORIGINS.some((o) => hostOf(o) === host) && !(saved && host === hostOf(ANTHROPIC_ORIGIN)))
     throw new Error('That’s a built-in provider: use it in its own part of Settings.')
   if (fake && !isLoopbackOrigin(clean))
     throw new Error('Fixtures mode and tests only talk to the local fake servers.')
@@ -259,6 +273,8 @@ export class ToolDownloads {
 export interface NetPolicy {
   /** API bases (each with its path): a URL must be under one of them. */
   bases: string[]
+  /** The Claude API's base: only ANTHROPIC_ROUTES on it (never put it in `bases`). */
+  anthropic?: string
   /**
    * The custom endpoints you added (Phase 10a), read on each request: a
    * removed endpoint is blocked at once.
@@ -284,6 +300,7 @@ export function policyAllows(
   if (!policy) return false
   if (typeof policy === 'string') return outboundAllowed(url, policy)
   if (policy.bases.some((b) => outboundAllowed(url, b))) return true
+  if (policy.anthropic && anthropicAllowed(url, policy.anthropic, method)) return true
   if (policy.userBases?.().some((b) => outboundAllowed(url, b))) return true
   if (policy.grants?.has(url)) return true
   if (policy.tools?.has(url, method)) return true

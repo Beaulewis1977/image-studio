@@ -30,7 +30,7 @@ let provider: AnthropicProvider
 beforeEach(async () => {
   fake = await startFakeAnthropic()
   const base = checkApiBase(fake.base, true)
-  const guarded = guardFetch(fetch, () => ({ bases: [base] }))
+  const guarded = guardFetch(fetch, () => ({ bases: [], anthropic: base }))
   const client = new AnthropicClient({
     base,
     fetcher: createFetcher(guarded),

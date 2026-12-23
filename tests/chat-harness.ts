@@ -258,9 +258,9 @@ export async function chatHarness(
     bases: [
       checkApiBase(fake.base, true),
       checkApiBase(fakeco.base, true),
-      checkApiBase(gemini.base, true),
-      ...(anthropic ? [checkApiBase(anthropic.base, true)] : [])
+      checkApiBase(gemini.base, true)
     ],
+    ...(anthropic ? { anthropic: checkApiBase(anthropic.base, true) } : {}),
     grants
   }
   const guarded = guardFetch(fetch, () => policy)
