@@ -78,6 +78,9 @@ export function keyFingerprint(key: string): string {
   return createHash('sha256').update(key, 'utf8').digest('hex')
 }
 
+/** The most keys one provider can have. */
+export const MAX_KEYS = 20
+
 /** Keys shorter than this show no characters at all in their mask. */
 const MASK_MIN = 12
 
@@ -340,7 +343,8 @@ export class SecretsService {
     if (p?.keys.some((x) => x.fp === stored.fp)) throw new KeyError('That key is saved already.')
     if (p?.keys.some((x) => x.name.toLowerCase() === n.toLowerCase()))
       throw new KeyError('A key with that name is saved already.')
-    if ((p?.keys.length ?? 0) >= 20) throw new KeyError('At most 20 keys per provider.')
+    if ((p?.keys.length ?? 0) >= MAX_KEYS)
+      throw new KeyError(`At most ${MAX_KEYS} keys per provider.`)
     const id = randomUUID()
     await this.save(provider, (d) => {
       d.keys.push({ ...stored, id, name: n })

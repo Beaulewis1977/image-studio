@@ -410,6 +410,24 @@ describe('fixtures mode keys', () => {
     expect(await s.get('api', 'google')).toBe(other)
   })
 
+  it('a kept folder with 20 keys starts: none is added (review re-check, 2)', async () => {
+    const old = Array.from({ length: 20 }, (_, i): [string, string] => [
+      `Key ${i + 1}`,
+      OLD.replace('0123', String(1000 + i))
+    ])
+    // None works any more: all kept, the same one in use.
+    let s = await keptFolder(old)
+    await seed(s)
+    expect(s.status().providers.google.keys.map((k) => k.name)).toEqual(old.map(([n]) => n))
+    expect(s.status().providers.google.active).toBe('g19')
+    // One of them works: it's used.
+    old[7][1] = FAKE_GEMINI_KEY.replace('0123', '4567')
+    s = await keptFolder(old)
+    await seed(s)
+    expect(await s.get('api', 'google')).toBe(old[7][1])
+    expect(s.status().providers.google.keys).toHaveLength(20)
+  })
+
   it('every fake key fixtures mode saves is taken in its own field', async () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], fixturesKeyBox)
     await s.load()
