@@ -43,6 +43,7 @@ import {
   type FakeAnthropic
 } from '../tools/fake-anthropic/server'
 import { AnthropicClient } from '../src/main/providers/anthropic/client'
+import { AnthropicModels } from '../src/main/providers/anthropic/models'
 import { AnthropicProvider } from '../src/main/providers/anthropic/provider'
 import {
   FakecoProvider,
@@ -378,9 +379,24 @@ export async function chatHarness(
       added: () => settings.models.added,
       videoTiming: extras.videoTiming ?? { idleMs: 10_000 }
     })
+    const claudeModels =
+      anthropicClient &&
+      new AnthropicModels(
+        join(dataDir, 'anthropic-models-cache.json'),
+        [dataDir],
+        () => anthropicClient
+      )
+    await claudeModels?.load()
+    await claudeModels?.refresh()
     const claude =
       anthropicClient &&
-      new AnthropicProvider({ client: () => anthropicClient, hasKey: () => !!anthropicKey.value })
+      claudeModels &&
+      new AnthropicProvider({
+        client: () => anthropicClient,
+        models: claudeModels,
+        hasKey: () => !!anthropicKey.value,
+        added: () => settings.models.added
+      })
     const registry = new ProviderRegistry([openai, fc, google, ...(claude ? [claude] : [])])
     registry.setNewModels(() => settings.models.added)
     registry.setHidden(() => settings.models.hidden)
@@ -410,7 +426,13 @@ export async function chatHarness(
       () => settings.spending
     )
     await spend.load()
-    memories = [models, geminiModels, efforts, optionMemory]
+    memories = [
+      models,
+      geminiModels,
+      efforts,
+      optionMemory,
+      ...(claudeModels ? [claudeModels] : [])
+    ]
     const chat = new ChatService({
       dataDir,
       roots,

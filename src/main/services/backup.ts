@@ -76,6 +76,8 @@ export const NEVER_BACKED_UP = [
   'models-cache.json',
   // Phase 9a: the Gemini models list (read again with the key in use).
   'gemini-models-cache.json',
+  // 1.13.0: the Claude models list (the same).
+  'anthropic-models-cache.json',
   // Phase 12a: the folders you approved and the file-access log. A restore
   // never approves a folder; this PC's list and log stay as they are.
   'file-access.json',

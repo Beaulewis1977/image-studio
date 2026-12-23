@@ -8,6 +8,7 @@ import { checkApiBase, guardFetch } from '../src/main/core/net-guard'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { AnthropicClient } from '../src/main/providers/anthropic/client'
 import { inputTotal } from '../src/main/providers/anthropic/prices'
+import { AnthropicModels } from '../src/main/providers/anthropic/models'
 import { AnthropicProvider } from '../src/main/providers/anthropic/provider'
 import type {
   ChatContext,
@@ -36,7 +37,9 @@ beforeEach(async () => {
     streamFetcher: createStreamFetcher(guarded),
     getKey: async () => FAKE_ANTHROPIC_KEY
   })
-  provider = new AnthropicProvider({ client: () => client, hasKey: () => true })
+  // Never loaded or read here: every mapped model is offered.
+  const models = new AnthropicModels('unused.json', [], () => client)
+  provider = new AnthropicProvider({ client: () => client, models, hasKey: () => true })
 })
 afterEach(() => fake.close())
 

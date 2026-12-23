@@ -2974,6 +2974,8 @@ export class ChatService {
     let cheaper: { ref: ModelRef; label: string; worstUsd: number } | undefined
     for (const m of this.d.registry.catalog().models) {
       if (!m.chat?.functionTools || sameRef(m.ref, send.chatModel)) continue
+      // Only one you can use: its provider has a key (1.13.0).
+      if (!this.d.registry.get(m.ref.provider)?.hasKey()) continue
       const w = worst(m.ref)
       if (w === null || (cheaper && w >= cheaper.worstUsd)) continue
       cheaper = { ref: m.ref, label: m.label, worstUsd: w }

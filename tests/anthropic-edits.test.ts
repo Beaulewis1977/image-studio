@@ -3,10 +3,22 @@
 // so. And Animate SVG with a Claude model.
 
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Draft, Message, ReplyImage } from '../src/shared/chat'
+import {
+  ANIMATE_OUTPUT_TOKENS,
+  type Draft,
+  type Message,
+  type ReplyImage
+} from '../src/shared/chat'
+import { mediaTools, type MediaToolDeps } from '../src/main/tools/media-tools'
 import { NO_EDIT } from '../src/main/providers/anthropic/messages'
 import { maskPng, photo } from './edit-fixtures'
-import { chatHarness, CLAUDE_CHAT, CLAUDE_HAIKU, type ChatHarness } from './chat-harness'
+import {
+  chatHarness,
+  CLAUDE_CHAT,
+  CLAUDE_HAIKU,
+  OPENAI_CHAT,
+  type ChatHarness
+} from './chat-harness'
 
 type Json = Record<string, unknown>
 
@@ -56,5 +68,57 @@ describe('a painted edit', () => {
     expect(made(a)).toHaveLength(1)
     expect(posts()[0].tool_choice).toEqual({ type: 'tool', name: 'edit_image' })
     expect(posts()[1]).not.toHaveProperty('tool_choice')
+  })
+})
+
+describe('Animate SVG', () => {
+  it('Claude writes it: its worst case is in the estimate, one new SVG, counted once', async () => {
+    h = await chatHarness(
+      'claude-animate',
+      { spending: { askAboveUsd: 100 } },
+      {
+        anthropic: true,
+        tools: mediaTools({
+          ffmpeg: () => ({ status: () => ({ state: 'none' }) })
+        } as unknown as MediaToolDeps)
+      }
+    )
+    const s = h.chat.createSession()
+    const d = h.draft('Make it spin', { chatModel: CLAUDE_CHAT, animate: { sourceId: null } })
+    const est = await h.chat.estimate(s.id, d)
+    // 100,000 output tokens at Sonnet 5.6's $10 a million, and its input.
+    expect(est.animate?.worstUsd).toBeGreaterThanOrEqual(1)
+    await h.chat.send(s.id, d)
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(posts()[0].max_tokens).toBe(ANIMATE_OUTPUT_TOKENS)
+    expect((posts()[0].tools as { name: string }[]).map((t) => t.name)).toContain('animate_svg')
+    const svgs = h.db.assets.list().filter((x) => x.mime === 'image/svg+xml')
+    expect(svgs).toHaveLength(1)
+    expect(svgs[0].imageRef).toMatchObject(CLAUDE_CHAT)
+    expect(posts()).toHaveLength(2)
+  })
+
+  it('the gate asks on that worst case; a cheaper model is offered only when you have its key', async () => {
+    h = await chatHarness(
+      'claude-animate-ask',
+      { spending: { askAboveUsd: 0.5 } },
+      {
+        anthropic: true,
+        tools: mediaTools({
+          ffmpeg: () => ({ status: () => ({ state: 'none' }) })
+        } as unknown as MediaToolDeps)
+      }
+    )
+    const s = h.chat.createSession()
+    const d = h.draft('Spin', { chatModel: CLAUDE_CHAT, animate: { sourceId: null } })
+    const est = await h.chat.estimate(s.id, d)
+    expect(est.confirm?.reason).toBe('over-limit')
+    const offered = est.animate?.cheaper?.ref.provider
+    h.anthropicKey.value = ''
+    h.geminiKey.value = ''
+    const other = await h.chat.estimate(s.id, { ...d, chatModel: OPENAI_CHAT })
+    expect(offered).toBeDefined()
+    expect(['anthropic', 'google']).not.toContain(other.animate?.cheaper?.ref.provider)
   })
 })
