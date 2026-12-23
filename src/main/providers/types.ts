@@ -238,12 +238,6 @@ export interface ChatOutcome {
    * settles at exactly what was held for it, never less.
    */
   usageMissing?: boolean
-  /**
-   * With usageMissing: what its own image tool reported all the same. Only for
-   * its images' own cost (the gallery, exports): it's inside what was held,
-   * never counted again.
-   */
-  imageUsage?: UsageLine[]
   /** The note to continue from next turn. */
   state?: ChatState
 }
@@ -454,12 +448,6 @@ export interface ChatOps {
    * the provider reports what it cost.
    */
   ended?(handle: JobHandle, model: string): Promise<EndedChat | null>
-  /**
-   * A request of its that ended without its whole usage (input and output
-   * tokens), however it ended, is counted at what's held for it (1.12.1), not
-   * only held for the day. Absent: it stays "may have been charged".
-   */
-  settlesHeld?: true
 }
 
 /** A chat request that ended early, as its provider reports it. */
@@ -477,8 +465,6 @@ export type EndedChat =
        * would have sent them: saved even when the reply was stopped first.
        */
       images?: Extract<ChatEvent, { type: 'image-done' }>[]
-      /** What the image tool reported, for those images' own cost (as ChatOutcome.imageUsage). */
-      imageUsage?: UsageLine[]
     }
 
 export interface ImageOps {

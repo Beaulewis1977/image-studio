@@ -786,7 +786,7 @@ describe('review fixes, round 4 (PR #6)', () => {
     expect(toolOutput(posts(h!)[1])).toMatch(/^Stopped by the user: the note was stopped\./)
   })
 
-  it('a chat request that fails after reaching the provider: what was held is counted (1.12.1)', async () => {
+  it('a chat request that fails after reaching the provider keeps its hold for the day', async () => {
     h = await chatHarness('tools-chat-fail')
     h.key.value = 'sk-fake-fail_stream-chattestchattest01'
     const s = h.chat.createSession()
@@ -795,10 +795,8 @@ describe('review fixes, round 4 (PR #6)', () => {
     expect(a.status).toBe('failed')
     const job = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
     expect(job.hold).toBeGreaterThan(0)
-    expect(job.state).toBe('failed')
-    expect(job.maybeCharged).toBeUndefined()
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(job).toMatchObject({ state: 'failed', maybeCharged: true })
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
   it('after a restart, the hold moves to the day before the job closes (nothing is let go in between)', async () => {
@@ -885,7 +883,7 @@ describe('independent review (PR #6)', () => {
     expect(f.runs).toHaveLength(2)
   })
 
-  it('Stop with the daily cap on: what was held is counted (its charge isn’t known; 1.12.1)', async () => {
+  it('Stop with the daily cap on: the request’s upper bound keeps counting for the day (its charge isn’t known)', async () => {
     h = await chatHarness('tools-stop-hold', {
       spending: { ...DEFAULT_SETTINGS.spending, dailyCap: { enabled: true, usd: 5 } }
     } as Partial<AppSettings>)
@@ -905,14 +903,12 @@ describe('independent review (PR #6)', () => {
     expect(job.hold!).toBeGreaterThan(0)
     await h.chat.stop(s.id)
     await h.idle(s.id)
-    expect(h.jobs.get(job.id)!.state).toBe('cancelled')
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(h.jobs.get(job.id)).toMatchObject({ state: 'cancelled', maybeCharged: true })
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
     // The same after a restart (from the journal), never more.
     await h.restart()
     await h.chat.recover()
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
   it('a plain tool call that reported an id: after a restart it’s closed (never left running or resumed)', async () => {

@@ -130,16 +130,6 @@ async function sendAndStop(
   return { sid: s.id, asstId }
 }
 
-/** Without its whole usage, what was held for it is counted (once), and nothing stays held (1.12.1). */
-function countedAtHold(x: ChatHarness, asstId: string): JobRecord {
-  const j = x.jobs.forMessage(asstId).find((r) => r.op === 'chat')!
-  expect(j.maybeCharged).toBeUndefined()
-  expect(j.hold!).toBeGreaterThan(0)
-  expect(j.settle?.cost).toMatchObject({ estimated: true })
-  expect(j.settle!.cost.usd).toBeCloseTo(j.hold!, 9)
-  return j
-}
-
 const fullOf = (j: JobRecord): number => {
   const p = j.holdParts!
   return p.fixed + p.perToken * p.tokens + p.image
@@ -200,8 +190,9 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     })
     h.key.value = 'sk-fake-slow_stream-chattestchat2'
     const { asstId } = await sendAndStop(h, 'hello there, tell me about kites please')
-    const job = countedAtHold(h, asstId)
+    const job = roundOf(h, asstId)!
     expect(job.state).toBe('cancelled')
+    expect(job.maybeCharged).toBe(true)
     expect(job.progress).toMatchObject({ image: false })
     expect(job.progress!.outBytes).toBeGreaterThan(0)
     const full = fullOf(job)
@@ -209,17 +200,16 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     // down; a busy machine makes it run longer, and hold more), not its bound.
     expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
     expect(job.hold!).toBeLessThan(full)
-    // The stopped amount is counted (and nothing else, nor held).
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
-    // The next start counts nothing more, and holds nothing.
+    // What stays held today is the stopped amount (and nothing else).
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+    expect(h.spend.today().reserved).toBeGreaterThan(0)
+    // The next start holds the same (not the whole bound again).
     await h.restart()
     await h.chat.recover()
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
-  it('a background reply is cancelled first; OpenAI reports no usage, so the stopped amount is counted', async () => {
+  it('a background reply is cancelled first; OpenAI reports no usage, so the stopped amount stays', async () => {
     h = await chatHarness('stop-bg', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })
@@ -229,22 +219,28 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     const paths = h.fake.calls.map((c) => `${c.method} ${c.path.replace(/resp_\w+/, 'ID')}`)
     expect(paths).toContain('POST /v1/responses/ID/cancel')
     expect(paths).toContain('GET /v1/responses/ID')
-    countedAtHold(h, asstId)
+    expect(job.maybeCharged).toBe(true)
     expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
     expect(job.hold!).toBeLessThan(fullOf(job))
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
-    // Settled: the next start asks nothing more, and counts nothing more.
-    const gets = (): number =>
-      h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path)).length
-    const asked = gets()
+    expect(h.spend.today()).toMatchObject({ spent: 0 })
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
+    // Asked again at the next start: still no usage, so the hold stays.
     await h.restart()
     const work = recoverWork(h.chat)
     await h.chat.recover()
+    await until(
+      "const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path)) gets.length < 2 → false",
+      () => {
+        const gets = h!.fake.calls.filter((c) => c.method === 'GET' && /resp_/.test(c.path))
+        if (gets.length < 2) throw new Error('not asked yet')
+      },
+      harnessChanged(h!)
+    )
+    // Its answer has been dealt with (the fake records a request before it answers).
     await work.ended('every check the restart started')
-    expect(gets()).toBe(asked)
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
+    expect(h.spend.today().spent).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
   it('when OpenAI reports what a stopped response cost, that counts and its hold goes', async () => {
@@ -289,11 +285,10 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
     const late = roundOf(h, after.asstId)!
     expect(late.progress!.image).toBe(true)
     expect(late.hold!).toBeGreaterThanOrEqual(late.holdParts!.image)
-    expect(h.spend.today().spent).toBeCloseTo(early.hold! + late.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(early.hold! + late.hold!, 9)
   })
 
-  it('a reply the app closes on mid-stream counts what it can have cost at the next start', async () => {
+  it('a reply the app closes on mid-stream holds what it can have cost at the next start', async () => {
     h = await chatHarness('stop-quit', {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } },
       advanced: { ...DEFAULT_SETTINGS.advanced, resumableChats: false }
@@ -322,12 +317,17 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       },
       harnessChanged(h!)
     )
-    const job = countedAtHold(h, asstId)
+    const job = roundOf(h, asstId)!
+    expect(job.maybeCharged).toBe(true)
     expect(job.hold!).toBeCloseTo(stoppedAmount(job), 9)
     expect(job.hold!).toBeLessThan(fullOf(job))
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
-    expect((await h.messages(s.id)).find((m) => m.id === asstId)!.status).toBe('interrupted')
+    await until(
+      'Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9 → false',
+      () => {
+        if (Math.abs(h!.spend.today().reserved - job.hold!) > 1e-9) throw new Error('not yet')
+      },
+      harnessChanged(h!)
+    )
   })
 
   it('a request that doesn’t stream holds its image (it can’t be seen starting)', async () => {
@@ -376,15 +376,16 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       (m) => (m.items ?? []).some((i) => i.type === 'image'),
       'image'
     )
-    // OpenAI's read-back had the chat's usage only: the hold (with its image) is counted.
-    const job = countedAtHold(h, asstId)
+    const job = roundOf(h, asstId)!
+    // OpenAI's read-back had the chat's usage only: the hold (with its image) stays.
+    expect(job.maybeCharged).toBe(true)
     expect(job.progress!.image).toBe(true)
     expect(job.hold!).toBeGreaterThanOrEqual(job.holdParts!.image)
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    expect(h.spend.today().spent).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
-  it('an image seen starting is in what’s counted when the stop doesn’t get through and it ended there', async () => {
+  it('an image seen starting stays written down when the stop can’t be confirmed', async () => {
     h = await chatHarness('stop-lost-image')
     // Cancelling fails; reading it back later gives the chat's usage only.
     h.key.value = 'sk-fake-slow_lost_image-chattestchat2'
@@ -394,17 +395,27 @@ describe('a stopped reply lets go of what it can’t have cost', () => {
       (m) => (m.items ?? []).some((i) => i.type === 'image'),
       'image'
     )
-    // The read-back said it had ended, with usage that leaves the image out:
-    // not the whole cost, so its whole hold (the image in it) is counted.
-    const job = countedAtHold(h, asstId)
+    const job = roundOf(h, asstId)!
+    expect(job.maybeCharged).toBe(true)
     expect(job.imageStarted).toBe(true)
     expect(job.hold!).toBeCloseTo(fullOf(job), 9)
     await h.restart()
     const work = recoverWork(h.chat)
     await h.chat.recover()
+    await until(
+      "!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)) → false",
+      () => {
+        if (!h!.fake.calls.some((c) => c.method === 'GET' && /resp_/.test(c.path)))
+          throw new Error('not asked yet')
+      },
+      harnessChanged(h!)
+    )
+    // The read-back has been dealt with (counted, or not).
     await work.ended('every check the restart started')
-    expect(h.spend.today().spent).toBeCloseTo(job.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
+    // Usage without the image that started isn't the whole cost: the hold stays.
+    expect(roundOf(h, asstId)!.maybeCharged).toBe(true)
+    expect(h.spend.today().spent).toBe(0)
+    expect(h.spend.today().reserved).toBeCloseTo(job.hold!, 9)
   })
 
   it('a request without the image tool settles to chat-only usage, even when it doesn’t stream', async () => {

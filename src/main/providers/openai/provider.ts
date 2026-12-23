@@ -280,7 +280,6 @@ export class OpenAIProvider implements Provider {
 
   readonly chat = {
     carried: (req: ChatRequest) => chainCarried(req),
-    settlesHeld: true as const,
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))

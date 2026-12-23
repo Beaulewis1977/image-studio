@@ -41,16 +41,15 @@ async function stopped(x: ChatHarness): Promise<{ sid: string; job: JobRecord }>
 }
 
 describe('a stopped step and its read-back', () => {
-  it('"usage": null (what OpenAI returned in the checks): still "may have been charged", what was held is counted (1.12.1)', async () => {
+  it('"usage": null (what OpenAI returned in the checks): still "may have been charged", its hold kept', async () => {
     h = await chatHarness('fix171-stop-null', CAP, { timing: FAST })
     h.key.value = 'sk-fake-slow_stream-chattestchat2'
     const { sid, job } = await stopped(h)
     const j = h.jobs.get(job.id)!
-    expect(j.maybeCharged).toBeUndefined()
-    expect(j.hold!).toBeGreaterThan(0)
-    expect(j.settle?.cost.usd).toBeCloseTo(j.hold!, 9)
-    expect(h.spend.today().reserved).toBe(0)
-    expect(h.spend.today().spent).toBeCloseTo(j.hold!, 9)
+    expect(j.maybeCharged).toBe(true)
+    expect(j.settle).toBeUndefined()
+    expect(h.spend.today().reserved).toBeGreaterThan(0)
+    expect(h.spend.today().spent).toBe(0)
     const a = (await h.messages(sid)).find((m) => m.id === job.messageId)!
     expect(a.charged).toBe('maybe')
   })

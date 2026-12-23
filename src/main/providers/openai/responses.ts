@@ -506,9 +506,7 @@ function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: str
     ...(reason ? { reason } : {}),
     toolCalls: [...t.toolCalls.values()],
     usage: whole ? lines : [],
-    ...(whole
-      ? {}
-      : { usageMissing: true, imageUsage: lines.filter((l) => l.category === 'image') }),
+    ...(whole ? {} : { usageMissing: true }),
     response: resp
   }
 }
@@ -662,7 +660,7 @@ function outcome(
     ...(f.reason ? { reason: f.reason } : {}),
     toolCalls: f.toolCalls,
     usage: f.usage,
-    ...(f.usageMissing ? { usageMissing: true, imageUsage: f.imageUsage } : {}),
+    ...(f.usageMissing ? { usageMissing: true } : {}),
     ...(state ? { state } : {})
   }
 }
@@ -958,7 +956,7 @@ export async function runChatNoStream(
  * cancel reference's example returns "usage": null, so its cost is taken only
  * when OpenAI reports it, and only when it reports what any image it started cost
  * (the image tool's usage "can be omitted"): otherwise null, and what's held
- * for it is counted (ChatOps.settlesHeld). A response OpenAI doesn't keep (store: false) can't be read.
+ * for it stays. A response OpenAI doesn't keep (store: false) can't be read.
  */
 export async function endedChat(
   client: OpenAIClient,
@@ -982,12 +980,12 @@ export async function endedChat(
   const calls = outputItems(resp).filter((i) => i.type === 'image_generation_call')
   const imageModel =
     typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : undefined
-  const lines = responseUsage(resp, model, imageModel)
-  const imageUsage = lines.filter((l) => l.category === 'image')
-  let usage: UsageLine[] | null = usageReported(resp) ? lines : null
+  let usage: UsageLine[] | null = usageReported(resp)
+    ? responseUsage(resp, model, imageModel)
+    : null
   // Any image call (one cancelled part-way, or with only a partial image, too)
   // may have cost something: usage without the image tool's isn't the whole cost.
-  if (calls.length && !imageUsage.length) usage = null
+  if (usage && calls.length && !usage.some((l) => l.category === 'image')) usage = null
   // The images it finished (a completed call has its result), as the stream sends them.
   const images: Extract<ChatEvent, { type: 'image-done' }>[] = []
   for (const c of calls) {
@@ -1006,12 +1004,7 @@ export async function endedChat(
       nativeId: c.id
     })
   }
-  return {
-    running: false,
-    usage,
-    image: calls.length > 0,
-    ...(images.length ? { images, imageUsage } : {})
-  }
+  return { running: false, usage, image: calls.length > 0, ...(images.length ? { images } : {}) }
 }
 
 /** POST /responses/{id}/cancel (background responses only; cancelling twice is fine). */
