@@ -15,6 +15,8 @@ import {
   type ChatHarness,
   type HarnessSettings
 } from './chat-harness'
+import type { AttachedDoc } from '../src/main/edits/uploads'
+import { pdf } from './doc-fixtures'
 import { harnessChanged, until } from './until'
 
 type Json = Record<string, unknown>
@@ -107,6 +109,38 @@ describe('a Claude chat', () => {
     const next = await send('Draw an owl', {}, sid)
     expect(images(next.a).filter((i) => i.status === 'done')).toHaveLength(1)
     expect(posts()).toHaveLength(4)
+  })
+})
+
+describe('a PDF Claude doesn’t take (review 1, 8)', () => {
+  const HAIKU_45 = { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' }
+
+  it('over its pages: refused and not charged, and the reply says what to do', async () => {
+    await start('pdf-pages', limits({ askAboveUsd: 1_000 }))
+    const doc = ((await h!.uploads.add(pdf(101), 'Long.pdf')) as AttachedDoc).asset.id
+    const { sid, a } = await send('Sum it up', {
+      mode: 'general',
+      chatModel: HAIKU_45,
+      files: [doc]
+    })
+    expect([a.status, a.charged]).toEqual(['failed', 'no'])
+    expect(a.error!.title).toMatch(/has a PDF/)
+    expect(a.error!.message).toMatch(/at most 100 PDF pages/)
+    expect(a.error!.message).toMatch(/Remove the PDF, branch from a message before it, or pick/)
+    // It goes with the next message too: the same refusal, the same advice.
+    const next = await send('And now?', { mode: 'general', chatModel: HAIKU_45 }, sid)
+    expect(next.a.error!.message).toMatch(/branch from a message before it/)
+    // Another model takes it (600 pages).
+    const other = await send('And you?', { mode: 'general' }, sid)
+    expect(other.a.status).toBe('done')
+  })
+
+  it('a chat without a PDF: Anthropic’s words as they were', async () => {
+    await start('no-pdf')
+    h!.anthropic.setScenario('echo')
+    const { a } = await send('Hi', { mode: 'general' })
+    expect(a.error!.title).toBe('Anthropic refused the request')
+    expect(a.error!.message).not.toMatch(/PDF/)
   })
 })
 

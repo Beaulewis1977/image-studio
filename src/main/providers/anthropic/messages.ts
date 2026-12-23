@@ -457,6 +457,27 @@ function endedEarly(stop: string): string | undefined {
 export const PICTURE_LEFT =
   'A picture in this chat is over Claude’s limits (10 MB, 8,000 pixels a side), so Claude got its description, not the picture. It can still be edited.'
 
+/**
+ * Claude refused a request that has a PDF: the app doesn't count a PDF's
+ * pages, so what to do comes with Anthropic's own words. The PDF goes with
+ * every later message too, so they'd be refused the same way. Limits: the PDF
+ * guide, "600 (100 when the request's context window is under 1M tokens)" and
+ * "no passwords/encryption" (checked 2026-12-22).
+ */
+function withPdfAdvice(err: unknown, req: ChatRequest): unknown {
+  const pdf = req.context.some((i) => i.role === 'user' && i.files?.some((f) => f.kind === 'pdf'))
+  if (!(err instanceof ProviderError) || err.info.kind !== 'bad_request' || !pdf) return err
+  const pages = (chatRow(req.model)?.maxInput ?? 0) < 1_000_000 ? 100 : 600
+  return new ProviderError(
+    {
+      ...err.info,
+      title: 'Claude refused this request, which has a PDF',
+      message: `${err.info.message} This model takes at most ${pages} PDF pages in a request, and no PDF with a password. Remove the PDF, branch from a message before it, or pick another chat model.`
+    },
+    err.charged
+  )
+}
+
 export async function runChat(
   client: AnthropicClient,
   req: ChatRequest,
@@ -465,7 +486,9 @@ export async function runChat(
   noteImagesNotSent(req, (e) => ctx.emit(e))
   const { body, rounds, left } = await buildRequest(req)
   if (left) ctx.emit({ type: 'notice', text: PICTURE_LEFT })
-  const r = await streamReply(client, body, ctx)
+  const r = await streamReply(client, body, ctx).catch((err: unknown) => {
+    throw withPdfAdvice(err, req)
+  })
   const defs = new Map(req.tools.map((t) => [t.name, t.parameters]))
   // Its tools run only when it stopped to call them: after any other stop the
   // last call may be cut short ("even a closed block isn't safe to run").

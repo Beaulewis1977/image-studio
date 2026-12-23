@@ -6,7 +6,7 @@
 // no `max_tokens`, sampling parameters, empty text, a conversation that
 // doesn't start and end with the user, tool calls without their results right
 // after them, forced tools on models that don't take them, effort or
-// inference_geo where a model has none, images over 10 MB or of other types,
+// inference_geo where a model has none, images over 10 MB or of other types, too many PDF pages,
 // and thinking sent back after anything before it changed (the prefix check;
 // here on every model, so a test can't miss it).
 //
@@ -149,6 +149,7 @@ export function requestProblem(b: Json): string | null {
   if (msgs.at(-1)?.role !== 'user')
     return 'This model does not support assistant message prefill. The conversation must end with a user message.'
   let images = 0
+  let pages = 0
   for (const [i, m] of msgs.entries()) {
     const list = blocks(m)
     if (!list.length) return `messages.${i}: content must be non-empty`
@@ -164,6 +165,10 @@ export function requestProblem(b: Json): string | null {
     for (const x of [...list, ...nested]) {
       if (x.type === 'text' && !String(x.text ?? '').trim())
         return `messages.${i}: text content blocks must be non-empty`
+      if (x.type === 'document') {
+        const data = Buffer.from(String((x.source as Json)?.data ?? ''), 'base64')
+        pages += (data.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length
+      }
       if (x.type === 'image') {
         images++
         const src = x.source as Json
@@ -182,6 +187,9 @@ export function requestProblem(b: Json): string | null {
           return `messages.${i}.content.${k}: Invalid \`signature\` in \`thinking\` block. The block is bound to a different conversation.`
   }
   if (images > 100) return 'too many images'
+  // The PDF guide's limits (this fake's own words; the docs don't give the API's).
+  const most = OLD.test(id) ? 100 : 600
+  if (pages > most) return `A maximum of ${most} PDF pages may be provided.`
   return null
 }
 
