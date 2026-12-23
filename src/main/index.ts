@@ -771,7 +771,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   })
   handleAssetProtocol(
     (id) => images.fileOf(id),
-    (id, bytes) => svgShow.forShow(id, bytes),
+    (id, bytes, px) => svgShow.forShow(id, bytes, px),
     (id, size) => thumbs.get(id, size)
   )
 
@@ -1060,7 +1060,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // An SVG the phone shows: only one that may be drawn live, as on the PC
     // (1.14.0); Save to phone still gets the file itself.
     if (raw && isSvg(f) && kind !== 'download') {
-      const svg = await svgShow.forShow(id, raw).catch(() => undefined)
+      const svg = await svgShow.forShow(id, raw, thumb ? 512 : undefined).catch(() => undefined)
       return svg ? { body: Buffer.from(svg), type: 'image/svg+xml' } : undefined
     }
     // An SVG goes cleaned (older ones weren't when saved): like a PC export.

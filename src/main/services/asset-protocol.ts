@@ -69,7 +69,7 @@ export function isSvg(f: { path: string; mime: string }): boolean {
 export function handleAssetProtocol(
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>,
   /** What to draw for an SVG (SvgShow.forShow). Throws: not known yet. */
-  svgOf: (id: string, bytes: Uint8Array) => Promise<string>,
+  svgOf: (id: string, bytes: Uint8Array, px?: number) => Promise<string>,
   thumbOf?: (id: string, size: 256 | 512) => Promise<string | null>
 ): void {
   protocol.handle(ASSET_SCHEME, async (req) => {
@@ -133,7 +133,7 @@ export function handleAssetProtocol(
         })
       }
       const bytes = await readFile(f.path)
-      const svg = isSvg(f) ? await svgOf(id, bytes) : undefined
+      const svg = isSvg(f) ? await svgOf(id, bytes, m?.[2] ? 512 : undefined) : undefined
       return new Response(svg ?? bytes, {
         status: 200,
         headers: {

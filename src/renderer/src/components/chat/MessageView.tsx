@@ -23,6 +23,7 @@ import {
   Wrench
 } from 'lucide-react'
 import {
+  drawsCode,
   isCodeDrawing,
   type Message,
   type ReplyImage,
@@ -661,7 +662,7 @@ export const MessageView = memo(function MessageView({
                   ? `Direct · ${sentModelLabel(catalog, m.send.imageModel)}`
                   : m.send.mode === 'general'
                     ? `General · ${sentModelLabel(catalog, m.send.chatModel)}`
-                    : `${sentModelLabel(catalog, m.send.chatModel)} · ${sentModelLabel(catalog, m.send.imageModel)}`}
+                    : `${sentModelLabel(catalog, m.send.chatModel)} · ${drawsCode(m.send) ? 'Code drawing' : sentModelLabel(catalog, m.send.imageModel)}`}
               </span>
             )}
             {m.text && (

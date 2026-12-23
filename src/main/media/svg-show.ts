@@ -39,11 +39,11 @@ export interface SvgShowDeps {
 export type SvgVerdict = { state: 'ok'; png?: Uint8Array } | { state: 'heavy'; why: string }
 
 /** The test draw's size: the SVG's own shape, its longest side TEST_DRAW_PX. */
-export function testSize(svg: string): { width: number; height: number } {
+export function testSize(svg: string, px = TEST_DRAW_PX): { width: number; height: number } {
   const own = svgSize(svg) ?? { width: 1, height: 1 }
-  const k = TEST_DRAW_PX / Math.max(own.width, own.height)
-  const px = (n: number): number => Math.min(TEST_DRAW_PX, Math.max(1, Math.round(n * k)))
-  return { width: px(own.width), height: px(own.height) }
+  const k = px / Math.max(own.width, own.height)
+  const fit = (n: number): number => Math.min(px, Math.max(1, Math.round(n * k)))
+  return { width: fit(own.width), height: fit(own.height) }
 }
 
 export class SvgShow {
@@ -76,22 +76,23 @@ export class SvgShow {
   }
 
   /**
-   * What to draw for a saved SVG: its cleaned text, or the app's own "Too
+   * What to draw for a saved SVG (`px`: its longest side, when it says no
+   * size of its own): its cleaned text, or the app's own "Too
    * complex to preview" picture. Throws when it couldn't be tried yet.
    */
-  async forShow(id: string, bytes: Uint8Array): Promise<string> {
+  async forShow(id: string, bytes: Uint8Array, px = TEST_DRAW_PX): Promise<string> {
     const safe = sanitizeSvg(bytes)
     // Not an SVG at all: an empty picture, as a browser would show.
     if (!safe) return EMPTY
     const sha256 = hashOf(safe.svg)
     const had = this.d.asset(id)?.svgDrawn
     if (had?.check === SVG_CHECK && had.sha256 === sha256)
-      return had.ok ? safe.svg : TOO_COMPLEX_SVG
+      return had.ok ? withSize(safe.svg, px) : TOO_COMPLEX_SVG
     const v = await this.check(safe.svg)
     const ok = v.state === 'ok'
     if (!ok) log.info(`An SVG isn't drawn live: ${v.why}`)
     this.d.record(id, { svgDrawn: { check: SVG_CHECK, sha256, ok }, ...svgMoves(safe.svg) })
-    return ok ? safe.svg : TOO_COMPLEX_SVG
+    return ok ? withSize(safe.svg, px) : TOO_COMPLEX_SVG
   }
 
   /**
@@ -103,6 +104,17 @@ export class SvgShow {
     const v = safe ? await this.check(safe.svg) : null
     return (v?.state === 'ok' && v.png) || null
   }
+}
+
+/**
+ * A drawing with a viewBox but no size of its own (what `code-art` asks for)
+ * gets one as it's served: an <img> would show it 150 pixels high.
+ */
+function withSize(svg: string, px: number): string {
+  const tag = /^<svg\b[^>]*>/.exec(svg)?.[0]
+  if (!tag || /\s(width|height)=/.test(tag)) return svg
+  const { width, height } = testSize(svg, px)
+  return `<svg width="${width}" height="${height}"${svg.slice(4)}`
 }
 
 const hashOf = (svg: string): string => createHash('sha256').update(svg).digest('hex')

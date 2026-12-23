@@ -47,7 +47,7 @@ afterEach(() => h?.close())
 const serve = async (url: string): Promise<Response> => {
   handleAssetProtocol(
     (id) => h.images.fileOf(id),
-    (id, bytes) => show.forShow(id, bytes),
+    (id, bytes, px) => show.forShow(id, bytes, px),
     async () => null
   )
   return electron.protocols.get('studio-asset')!(new Request(url))
@@ -111,9 +111,17 @@ describe('any saved SVG', () => {
     // Saved before SVGs were cleaned: what's shown is cleaned all the same.
     await writeFile(a.path, CIRCLE.replace('<circle', '<script>alert(1)</script><circle'))
     const first = await (await serve(`studio-asset://${a.id}`)).text()
-    expect(first).toBe(CIRCLE)
-    expect(await (await serve(`studio-asset://${a.id}/thumb-512`)).text()).toBe(CIRCLE)
-    expect(tried).toEqual([{ svg: CIRCLE, width: 1024, height: 512, times: [0], limit: 10_000 }])
+    // It has no size of its own: it's served with one, or it would show tiny.
+    const sized = CIRCLE.replace('<svg', '<svg width="1024" height="512"')
+    expect(first).toBe(sized)
+    // A card's preview is as big as any image's.
+    expect(await (await serve(`studio-asset://${a.id}/thumb-512`)).text()).toBe(
+      CIRCLE.replace('<svg', '<svg width="512" height="256"')
+    )
+    const own = await saveSvg(CIRCLE.replace('<svg', '<svg width="40"'))
+    expect(await (await serve(`studio-asset://${own.id}`)).text()).toMatch(/^<svg width="40" xmlns/)
+    expect(tried[0]).toEqual({ svg: CIRCLE, width: 1024, height: 512, times: [0], limit: 10_000 })
+    expect(tried).toHaveLength(2)
   })
 
   it('one whose test draw doesn’t finish shows the notice, and isn’t tried again', async () => {
