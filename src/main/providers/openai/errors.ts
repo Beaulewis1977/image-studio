@@ -9,7 +9,7 @@
 // (Response.error codes, incomplete_details).
 
 import type { ErrorInfo, ErrorKind } from '@shared/providers/types'
-import { parseRetryAfter, redactKeys } from '@shared/errors'
+import { parseRetryAfter, quoting, redactKeys } from '@shared/errors'
 import { chatCapabilities, imageCapabilities, SHUT_DOWN_MODELS } from './capabilities'
 
 export { parseRetryAfter, redactKeys }
@@ -75,11 +75,21 @@ export function classifyApiError(
   body: unknown,
   retryAfter?: string | null
 ): ApiErrorInfo {
+  const said = (body as ErrorBody | null)?.error?.message
+  return quoting(apiErrorInfo(status, body, retryAfter), wordsOf(said))
+}
+
+/** OpenAI's own words as the messages below quote them. */
+function wordsOf(message: unknown): string | undefined {
+  return typeof message === 'string' && message ? redactKeys(message).slice(0, 400) : undefined
+}
+
+function apiErrorInfo(status: number, body: unknown, retryAfter?: string | null): ApiErrorInfo {
   const b = (typeof body === 'object' && body ? body : {}) as ErrorBody
   const code = str(b.error?.code)
   const type = str(b.error?.type)
   const apiMessage = str(b.error?.message)
-  const detail = apiMessage ? redactKeys(apiMessage).slice(0, 400) : undefined
+  const detail = wordsOf(apiMessage)
   const retryAfterMs = parseRetryAfter(retryAfter)
   const param = str(b.error?.param)
   const base = { status, code, retryAfterMs, ...(param ? { param } : {}) }
@@ -280,13 +290,20 @@ export function transportError(
  * an incomplete response. `where` names it in the log.
  */
 export function classifyResponseError(err: unknown): ApiErrorInfo {
+  return quoting(
+    responseErrorInfo(err),
+    wordsOf((err as { message?: unknown } | null | undefined)?.message)
+  )
+}
+
+function responseErrorInfo(err: unknown): ApiErrorInfo {
   const e = (typeof err === 'object' && err ? err : {}) as {
     code?: unknown
     message?: unknown
     moderation_details?: { moderation_stage?: unknown; categories?: unknown }
   }
   const code = typeof e.code === 'string' ? e.code : undefined
-  const raw = typeof e.message === 'string' ? redactKeys(e.message).slice(0, 400) : undefined
+  const raw = wordsOf(e.message)
   if (
     code === 'moderation_blocked' ||
     code === 'image_content_policy_violation' ||

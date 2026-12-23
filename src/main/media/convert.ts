@@ -55,6 +55,7 @@ import {
   type SvgFrameRenderer
 } from './svg-tiles'
 import { writeFileAtomic } from '../core/json-store'
+import { firstReusable, oneCopyAtATime, saveCopy } from '../edits/save-copy'
 import { displayName, UPLOADS_DIR } from '../edits/uploads'
 import {
   AUDIO_EXTS,
@@ -633,12 +634,19 @@ export class ConvertService {
         'That isn’t an audio file the app can use (MP3, WAV, M4A, AAC, Ogg, Opus or FLAC).'
       )
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const had = this.d.db.assets
-      .list()
-      .find((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256)
     // The copy the app has, when its file is there (otherwise a new upload:
-    // nothing is ever written over a file).
-    if (had && (await stat(had.path).catch(() => null))?.isFile()) return had
+    // nothing is ever written over a file). Its record may still wait to be
+    // saved (edits/save-copy.ts): used only once it is.
+    const existing = (): Promise<Asset | undefined> =>
+      firstReusable(
+        this.d.db,
+        this.d.db.assets
+          .list()
+          .filter((a) => a.media === 'audio' && a.source === 'upload' && a.sha256 === sha256),
+        (m) => new RecipeError(m)
+      )
+    const had = await oneCopyAtATime(this.d.db, existing)
+    if (had) return had
     if (this.d.ffmpeg.status().state !== 'ready')
       throw new RecipeError('Set up ffmpeg first (Settings → Video & animation).')
     const exe = await this.d.ffmpeg.exe()
@@ -671,7 +679,6 @@ export class ConvertService {
     }
     const id = randomUUID()
     const to = join(this.d.dataDir, UPLOADS_DIR, `${id}.${sniffed.ext}`)
-    await writeFileAtomic(to, bytes, [this.d.dataDir])
     const name = displayName(path)
     const stem = name.slice(0, name.length - extname(name).length) || 'audio'
     const asset: Asset = {
@@ -688,10 +695,14 @@ export class ConvertService {
       media: 'audio',
       durationMs
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
-    log.info(`Added an audio file (${sniffed.ext}, ${Math.round(durationMs / 1000)} s)`)
-    return asset
+    return oneCopyAtATime(this.d.db, async () => {
+      // Added twice at once: the copy the other one saved while ffmpeg read this one.
+      const other = await existing()
+      if (other) return other
+      await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new RecipeError(m))
+      log.info(`Added an audio file (${sniffed.ext}, ${Math.round(durationMs / 1000)} s)`)
+      return asset
+    })
   }
 
   /** An audio file you added, by name, or the newest ("latest"): for the chat's tool. */

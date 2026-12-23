@@ -149,10 +149,10 @@ export function GoogleVideoNotes() {
       </li>
       <li>
         A clip is sent with store: false, as chat and images are: Google doesn’t keep it as a stored
-        request, so nothing can be checked or picked up later. Google still keeps abuse-monitoring
-        logs of prompts and responses (55 days on the paid tier), whatever the app sends. A clip is
-        one request while the app runs: if the app closes while it’s being made, it’s lost and may
-        still be charged (the app asks before quitting).
+        request, so nothing can be checked or picked up later. Google’s abuse monitoring still keeps
+        prompts and responses for 55 days, whatever the app sends. A clip is one request while the
+        app runs: if the app closes while it’s being made, it’s lost and may still be charged (the
+        app asks before quitting).
       </li>
       <li data-video-upscaled>
         {UPSCALED.names} {UPSCALED.many ? 'are' : 'is'} made with an upscaling step at Google, so{' '}

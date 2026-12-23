@@ -1129,6 +1129,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     w.webContents.send(channel, toRenderer(value))
   }
   ffmpeg.onChange(() => send('ffmpeg:changed', null))
+  // This window only (nothing of the access log ever goes to the phone).
+  accessLog.onChange(() => send('files:logChanged', null))
   batchNotify = (jobId) => send('batch:changed', { jobId })
   trashChanged = () => send('sessions:changed', null)
   batch.start()

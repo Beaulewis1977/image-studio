@@ -11,7 +11,7 @@
 // they're for.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { Asset } from '@shared/entities'
 import {
@@ -21,12 +21,12 @@ import {
   type CopyChange,
   type ImageFacts
 } from '@shared/edits'
-import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import type { Database } from '../services/db'
 import { extFor } from '../chat/image-store'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
+import { firstReusable, oneCopyAtATime, reusable, saveCopy } from './save-copy'
 import { isPng, pngAlpha, pngChunks, pngHasAlpha, transparentShare } from './png'
 import { sniffDocument } from './documents'
 import { tooLargeText, uploadLimit, type DocFacts } from '@shared/documents'
@@ -127,11 +127,19 @@ export class UploadStore {
   }
 
   /** Attach a copy of these bytes (a pasted image, or a file's contents). */
-  async add(
+  add(
     bytes: Uint8Array,
     name?: string,
     /** false: images only (the PC's paste and drop; files go through Attach a file). */
     documents = true
+  ): Promise<Attached | AttachedDoc> {
+    return oneCopyAtATime(this.d.db, () => this.addNow(bytes, name, documents))
+  }
+
+  private async addNow(
+    bytes: Uint8Array,
+    name: string | undefined,
+    documents: boolean
   ): Promise<Attached | AttachedDoc> {
     if (bytes.byteLength === 0) throw new UploadError('The file is empty.')
     // A file to discuss (Phase 11), when its bytes are one: checked the same way.
@@ -140,13 +148,16 @@ export class UploadStore {
     if (doc) return this.addDocument(bytes, displayName(name), doc)
     const facts = this.check(bytes)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    // The same file attached again: the copy the app already has.
-    const had = this.d.db.assets
-      .list()
-      .find((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom)
-    // The copy the app has, when its file is there (otherwise a new upload:
-    // nothing is ever written over a file).
-    if (had && (await stat(had.path).catch(() => null))?.isFile()) {
+    // The same file attached again: a copy the app has whose file is there
+    // (otherwise a new upload: nothing is ever written over a file).
+    const had = await firstReusable(
+      this.d.db,
+      this.d.db.assets
+        .list()
+        .filter((a) => a.source === 'upload' && a.sha256 === sha256 && !a.derivedFrom),
+      (m) => new UploadError(m)
+    )
+    if (had) {
       // Its record gets today's findings (location found by a newer check, say).
       if (JSON.stringify(had.facts) !== JSON.stringify(facts)) {
         const fresh = { ...had, facts }
@@ -175,7 +186,6 @@ export class UploadStore {
     // the file's own type stays in `mime`, its name in `originalName`.
     const ext = doc.kind === 'pdf' ? 'pdf' : 'txt'
     const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
-    await writeFileAtomic(path, bytes, [this.d.dataDir])
     const ext0 = extname(name)
     const stem = (ext0 ? name.slice(0, -ext0.length) : name) || 'file'
     const asset: Asset = {
@@ -192,8 +202,7 @@ export class UploadStore {
       originalName: name,
       sha256
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
+    await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new UploadError(m))
     log.info(`Attached a file (${doc.kind}, ${doc.bytes} bytes)`)
     return { asset, doc }
   }
@@ -206,7 +215,6 @@ export class UploadStore {
     const id = randomUUID()
     const ext = extFor(facts.mime)
     const path = join(this.d.dataDir, UPLOADS_DIR, `${id}.${ext}`)
-    await writeFileAtomic(path, bytes, [this.d.dataDir])
     // The name without its extension (path utilities: no pattern built from the name).
     const ext0 = extname(o.name)
     const stem = (ext0 ? o.name.slice(0, -ext0.length) : o.name) || 'image'
@@ -226,8 +234,7 @@ export class UploadStore {
       facts,
       ...(o.derivedFrom ? { derivedFrom: o.derivedFrom } : {})
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
+    await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new UploadError(m))
     return asset
   }
 
@@ -262,7 +269,11 @@ export class UploadStore {
   }
 
   /** A copy of an image without its location data (null: it had none). */
-  async withoutLocation(assetId: string): Promise<Attached | null> {
+  withoutLocation(assetId: string): Promise<Attached | null> {
+    return oneCopyAtATime(this.d.db, () => this.withoutLocationNow(assetId))
+  }
+
+  private async withoutLocationNow(assetId: string): Promise<Attached | null> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
     // A copy made before (newest first), checked again: one an older check
@@ -277,8 +288,10 @@ export class UploadStore {
       )
       .reverse()
     for (const x of made) {
-      const facts = (await this.refreshFacts(x.id)) ?? x.facts
-      if (facts && !facts.location) return { asset: this.d.db.assets.get(x.id) ?? x, facts }
+      // Its file gone or not readable as an image: a new one is made.
+      const facts = await this.refreshFacts(x.id)
+      if (facts && !facts.location && (await reusable(this.d.db, x, (m) => new UploadError(m))))
+        return { asset: this.d.db.assets.get(x.id) ?? x, facts }
     }
     const r = removeLocation(await this.bytesOf(a))
     if (!r.removed.length) return null
@@ -291,12 +304,12 @@ export class UploadStore {
     return { asset, facts }
   }
 
-  /** A copy the app already made of this image with these changes. */
-  copyOf(assetId: string, changes: CopyChange[]): Asset | undefined {
+  /** The copies the app already made of this image with these changes. */
+  private copiesOf(assetId: string, changes: CopyChange[]): Asset[] {
     const want = [...changes].sort().join(',')
     return this.d.db.assets
       .list()
-      .find(
+      .filter(
         (x) =>
           x.derivedFrom?.assetId === assetId && [...x.derivedFrom.changes].sort().join(',') === want
       )
@@ -308,11 +321,20 @@ export class UploadStore {
    * its shape and is smaller. Its location data is gone (the window's canvas
    * keeps none).
    */
-  async addCopy(
+  addCopy(
     assetId: string,
     bytes: Uint8Array,
     changes: CopyChange[],
     removed: string[] = []
+  ): Promise<Attached> {
+    return oneCopyAtATime(this.d.db, () => this.addCopyNow(assetId, bytes, changes, removed))
+  }
+
+  private async addCopyNow(
+    assetId: string,
+    bytes: Uint8Array,
+    changes: CopyChange[],
+    removed: string[]
   ): Promise<Attached> {
     const a = this.d.db.assets.get(assetId)
     if (!a) throw new UploadError('That image no longer exists.')
@@ -333,9 +355,14 @@ export class UploadStore {
       if (Math.abs(r0 - r1) / r0 > 0.02) throw new UploadError('The smaller copy changed shape.')
     } else if (facts.width !== w0 || facts.height !== h0)
       throw new UploadError('The PNG copy isn’t the same size as the image.')
-    const existing = this.copyOf(assetId, changes)
-    if (existing && existing.width === facts.width && existing.height === facts.height)
-      return { asset: existing, facts: existing.facts! }
+    const made = await firstReusable(
+      this.d.db,
+      this.copiesOf(assetId, changes).filter(
+        (x) => x.width === facts.width && x.height === facts.height
+      ),
+      (m) => new UploadError(m)
+    )
+    if (made) return { asset: made, facts: made.facts! }
     const asset = await this.write(bytes, facts, {
       name: a.originalName ?? `${a.name}.${a.format}`,
       sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -386,7 +413,6 @@ export class UploadStore {
       throw new UploadError('The markup layer is empty: draw on the image first.')
     const id = randomUUID()
     const path = join(this.d.dataDir, LAYERS_DIR, `${id}.png`)
-    await writeFileAtomic(path, bytes, [this.d.dataDir])
     const asset: Asset = {
       id,
       path,
@@ -401,8 +427,7 @@ export class UploadStore {
       layerFor: forId,
       transparentShare: share
     }
-    this.d.db.assets.put(asset)
-    await this.d.db.assets.flush()
+    await saveCopy(this.d.db, this.d.dataDir, asset, bytes, (m) => new UploadError(m))
     return asset
   }
 }

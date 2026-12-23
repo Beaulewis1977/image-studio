@@ -63,7 +63,9 @@ export const SCENARIOS = [
   'cancel_down',
   'cancel_lag',
   'cancel_done',
-  'slow_queue'
+  'slow_queue',
+  'no_usage',
+  'part_usage'
 ] as const
 export type Scenario = (typeof SCENARIOS)[number]
 

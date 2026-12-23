@@ -536,7 +536,8 @@ describe('the follow-up estimate is sized from the request itself', () => {
   })
 
   it('the follow-up round is estimated from what it sends (larger than the first)', async () => {
-    h = await chatHarness('review-round-size')
+    // Sent whole (not chained: that also sizes what OpenAI already has, fix1121-chain).
+    h = await chatHarness('review-round-size', { advanced: { resumableChats: false } } as never)
     const est = h.registry.get(OPENAI_CHAT.provider)!.estimate
     const chat = vi.spyOn(est, 'chat')
     const s = h.chat.createSession()

@@ -63,7 +63,7 @@ import {
 } from '@shared/edits'
 import { helperInstructions, splitHelperReply } from '@shared/prompt-helper'
 import { fileSize, MAX_FILES_PER_MESSAGE, type FileSize, type MessageFile } from '@shared/documents'
-import { appError, toErrorInfo } from '@shared/errors'
+import { appError, cardError, toErrorInfo, withoutWords } from '@shared/errors'
 import {
   gate,
   limitSnapshot,
@@ -100,7 +100,6 @@ import {
   ZERO_COST,
   type Cost,
   type ErrorInfo,
-  type ErrorKind,
   type OptionValue,
   type ModelInfo,
   type ModelRef,
@@ -2745,11 +2744,6 @@ export class ChatService {
     return this.d.settings().spending.dailyCap.enabled
   }
 
-  /** What a chat request holds, for an upper bound (UTF-8 bytes, items, images with their sizes). */
-  private requestBound(req: ChatRequest): RequestSize {
-    return requestBound(req, (id) => this.dims(id))
-  }
-
   private dims(assetId: string): ImageDims {
     const a = this.d.db.assets.get(assetId)
     return { width: a?.width, height: a?.height }
@@ -2773,17 +2767,29 @@ export class ChatService {
   /**
    * A chat request's upper bound for the daily cap (its input, and the output
    * price per token), or null when the provider gives none. Never with the
-   * built-in image tool: with the cap on it isn't used (see native()).
+   * built-in image tool: with the cap on it isn't used (see native()). One
+   * that goes on from the provider's stored response (1.12.1): the larger of
+   * the app's copy and what that response holds with the new items.
    */
   private roundBound(send: SendOptions, req: ChatRequest): Cost | null {
-    const size = this.requestBound(req)
-    const est = this.d.registry.get(send.chatModel.provider)?.estimate
-    if (!est?.chatBound) return null
-    const lines = est.chatBound(send.chatModel.model, size)
-    // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
-    // so the daily cap stops it.
-    if (!lines) return { lines: [], usd: 0, unknown: true, estimated: true }
-    return costOf(lines, this.d.registry.prices(), true)
+    const provider = this.d.registry.get(send.chatModel.provider)
+    const bound = provider?.estimate.chatBound
+    if (!bound) return null
+    const sized = (r: ChatRequest, tokens = 0): Cost => {
+      const size = requestBound(r, (id) => this.dims(id))
+      // A byte counts as a token there, so reported tokens add as they are.
+      const lines = bound(send.chatModel.model, { ...size, bytes: size.bytes + tokens })
+      // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
+      // so the daily cap stops it.
+      return lines
+        ? costOf(lines, this.d.registry.prices(), true)
+        : { lines: [], usd: 0, unknown: true, estimated: true }
+    }
+    const whole = sized(req)
+    const has = provider?.chat?.carried?.(req)
+    if (!has || whole.unknown) return whole
+    const chained = sized({ ...req, context: req.context.slice(has.from) }, has.tokens)
+    return chained.unknown || chained.usd > whole.usd ? chained : whole
   }
 
   /**
@@ -2904,7 +2910,8 @@ export class ChatService {
   /**
    * What the next chat request is likely to cost (with the built-in image, when
    * it's on): sized from the request itself, with every tool call, tool result
-   * and image in it (not just what the chat shows).
+   * and image in it (not just what the chat shows), and never less than what
+   * the provider's stored response holds with the new items (1.12.1).
    */
   private roundEstimate(
     send: SendOptions,
@@ -2915,13 +2922,23 @@ export class ChatService {
     animate = false
   ): Cost {
     const size = requestSize(req)
-    const raw = this.chatLines(
-      send.chatModel,
-      size.chars + 2000,
-      size.images,
-      size.files,
-      req.maxOutputTokens
-    ).lines
+    const linesFor = (s: ReturnType<typeof requestSize>, tokens = 0): UsageLine[] | null =>
+      this.chatLines(
+        send.chatModel,
+        // About 4 characters a token, as the providers' estimates count.
+        s.chars + 2000 + tokens * 4,
+        s.images,
+        s.files,
+        req.maxOutputTokens
+      ).lines
+    const has = this.d.registry.get(send.chatModel.provider)?.chat?.carried?.(req)
+    const usd = (l: UsageLine[] | null): number =>
+      l ? costOf(l, this.d.registry.prices(), true).usd : 0
+    const whole = linesFor(size)
+    const chained = has
+      ? linesFor(requestSize({ ...req, context: req.context.slice(has.from) }), has.tokens)
+      : null
+    const raw = usd(chained) > usd(whole) ? chained : whole
     // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
     const lines = raw && animate ? animateWorst(raw) : raw
     let cost: Cost = lines
@@ -3280,7 +3297,7 @@ export class ChatService {
           this.patchItem(sid, rt, asstId, e.key, (i) => ({
             ...(i as ReplyImage),
             status: 'failed',
-            error: e.error
+            error: cardError(e.error)
           }))
           return
         case 'notice': {
@@ -3721,8 +3738,11 @@ export class ChatService {
         ]
       }))
     const usage: UsageLine[] = []
+    // The image tool's lines of steps whose own usage was missing: for the images' cost only.
+    const imageUsage: UsageLine[] = []
     let toolCost = ZERO_COST
-    let usedTools = false
+    // A reply picked up after a restart goes on from the step it was in.
+    const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
     // The app's tools ran and no later step has answered them yet: a reply
     // that ends now ends right after its tools.
     let afterTools = false
@@ -3740,8 +3760,6 @@ export class ChatService {
       const closing = provider.chat?.noteAfterTools?.(req)
       if (closing && lastOutcome) lastOutcome = { ...lastOutcome, state: closing }
     }
-    // A reply picked up after a restart goes on from the step it was in.
-    const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
     for (let round = 0; round < maxRounds; round++) {
       // The step images made now are recorded with ("What was sent"), kept on
       // the reply too (a request picked up after a restart keeps its step).
@@ -4093,8 +4111,8 @@ export class ChatService {
       // This step answered the tools before it (its own note covers them).
       afterTools = false
       usage.push(...outcome.usage)
+      imageUsage.push(...(outcome.imageUsage ?? []))
       if (last) break
-      usedTools = true
       const text = ctx.roundText()
       // The images the built-in tool made in this step go with it in the app's
       // copy, so a request rebuilt without the provider's stored state (resumable
@@ -4174,19 +4192,21 @@ export class ChatService {
     // It ended right after its tools ran (whichever exit): each call goes back
     // with its result next turn.
     if (afterTools) closeAfterTools()
-    // The provider's note for next turn: it now covers this reply too. A turn
-    // with the app's tools starts fresh next time (the copy is rebuilt),
-    // unless the provider's note is kept by the app's own items (Gemini). A
-    // reply that sent anything from your files (Phase 12b) always starts
-    // fresh: what was read goes in its reply only, never again with later
-    // messages (Gemini's note would carry its function_result text), and the
-    // app's copy never holds it (a line says what was read, in its place).
+    // The provider's note for the next message: only one that's kept by the
+    // app's own items and sent back whole (Gemini's steps). OpenAI's stored
+    // response is only continued inside a reply (1.12.1): the next message
+    // goes whole, from the app's copy. A reply that sent anything from your
+    // files (Phase 12b) always starts fresh: what was read goes in its reply
+    // only, never again with later messages (Gemini's note would carry its
+    // function_result text), and the app's copy never holds it (a line says
+    // what was read, in its place).
     const sentFiles = filesSent(rt.log.get(asstId)).length > 0
-    if (!sentFiles && (!usedTools || lastOutcome?.state?.keepAfterTools) && lastOutcome?.state)
-      rt.log.setState({ ...lastOutcome.state, lastKey: asstId, count: lastOutcome.state.count + 1 })
+    const note = lastOutcome?.state
+    if (!sentFiles && note?.keepAfterTools)
+      rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
-    this.assignImageCosts(rt, asstId, cost)
+    this.assignImageCosts(rt, asstId, addCosts(cost, costOf(imageUsage, this.d.registry.prices())))
     return { text: rt.log.get(asstId)?.text ?? '', usage, cost }
   }
 
@@ -5009,7 +5029,7 @@ export class ChatService {
         this.patchItem(sid, rt, asstId, DIRECT_VIDEO, (i) => ({
           ...(i as ReplyTool),
           status: own.signal.aborted ? 'cancelled' : 'failed',
-          ...(own.signal.aborted ? {} : { error: toErrorInfo(err) }),
+          ...(own.signal.aborted ? {} : { error: cardError(toErrorInfo(err)) }),
           ...(err instanceof ProviderError && err.charged === 'no'
             ? { charged: 'no' as const }
             : {})
@@ -5986,29 +6006,6 @@ export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCard
   )
 }
 
-/** The app's own error kinds: anything else a provider's error says is shown as 'unknown'. */
-const ERROR_KINDS: ReadonlySet<string> = new Set<ErrorKind>([
-  'invalid_key',
-  'permission',
-  'rate_limit',
-  'credit_exhausted',
-  'spend_limit',
-  'quota',
-  'moderation',
-  'bad_request',
-  'not_found',
-  'model_retired',
-  'overloaded',
-  'server',
-  'network',
-  'timeout',
-  'redirect',
-  'cancelled',
-  'blocked',
-  'budget',
-  'unknown'
-])
-
 /**
  * A reply's error when its requests carried what you sent from your folders
  * (Phase 12b, round 1 of the review): its kind and HTTP status only, never
@@ -6016,19 +6013,10 @@ const ERROR_KINDS: ReadonlySet<string> = new Set<ErrorKind>([
  * knows (retry, the effort or option it refused, a help page) stays.
  */
 export function fileSafeError(info: ErrorInfo): ErrorInfo {
-  const kind = ERROR_KINDS.has(info.kind) ? info.kind : 'unknown'
-  return {
-    kind,
-    ...(info.status ? { status: info.status } : {}),
-    title: 'The request failed',
-    message: `The provider answered with an error (${kind}${info.status ? `, HTTP ${info.status}` : ''}). Its own words aren’t shown or kept: this reply’s request carried what you sent from your files, and they could quote it.`,
-    ...(info.retryable !== undefined ? { retryable: info.retryable } : {}),
-    ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
-    ...(info.terminal ? { terminal: true } : {}),
-    ...(info.effortRefused ? { effortRefused: info.effortRefused } : {}),
-    ...(info.optionRefused ? { optionRefused: info.optionRefused } : {}),
-    ...(info.link ? { link: info.link } : {})
-  }
+  return withoutWords(
+    info,
+    'Its own words aren’t shown or kept: this reply’s request carried what you sent from your files, and they could quote it.'
+  )
 }
 
 function incompleteNote(reason: string | undefined): string {

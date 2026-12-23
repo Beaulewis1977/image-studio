@@ -140,6 +140,12 @@ const api: StudioApi = {
   showFileInFolder: (id, names) => invoke('files:show', id, names),
   fileAccessLog: (filter) => invoke('files:log', filter),
   clearFileAccessLog: () => invoke('files:clearLog'),
+  onFileAccessLogChanged: (cb) =>
+    subscribe(
+      'files:logChanged',
+      () => cb(),
+      () => true
+    ),
   aiFilePreview: (card) => invoke('files:aiPreview', card),
 
   queryGallery: (q) => invoke<PackedGalleryResult>('gallery:query', q).then(unpackGalleryResult),

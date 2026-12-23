@@ -39,6 +39,7 @@
 //  cancel_done   as slow_stream, but it has already finished at the server: a cancel
 //                gets 400 (a finished response can't be cancelled), and reading it
 //                back gives the completed response with its usage
+//  no_usage      a reply that's done, with "usage": null (part_usage: its output tokens only)
 //  slow_queue    as slow_stream, but read back it says queued while the test holds it
 //                (responses.queueHold = true) and finishes once released (1.7.2)
 //  short_images  an Images stream ends normally after the first image (of several asked for)
@@ -518,17 +519,25 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
     ev('response.output_item.done', { output_index: at, item })
     output.push(item)
   }
-  const inputChars = JSON.stringify(body.input ?? '').length
+  // A chain is billed whole, as OpenAI does: what it continues counts as input again.
+  const before = (
+    typeof body.previous_response_id === 'string'
+      ? st.stored.get(body.previous_response_id)?.final.usage
+      : undefined
+  ) as { input_tokens: number; output_tokens: number } | undefined
+  const inputTokens =
+    Math.ceil(JSON.stringify(body.input ?? '').length / 4) +
+    (before ? before.input_tokens + before.output_tokens : 0)
   const final: Json = {
     ...base,
     status: 'completed',
     output,
     usage: {
-      input_tokens: Math.ceil(inputChars / 4),
+      input_tokens: inputTokens,
       input_tokens_details: { cached_tokens: 0 },
       output_tokens: Math.ceil(text.length / 4) + 40,
       output_tokens_details: { reasoning_tokens: 32 },
-      total_tokens: Math.ceil(inputChars / 4) + Math.ceil(text.length / 4) + 40
+      total_tokens: inputTokens + Math.ceil(text.length / 4) + 40
     },
     ...(imageOutputTokens
       ? {
@@ -542,6 +551,11 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           }
         }
       : {})
+  }
+  if (scenario === 'no_usage') final.usage = null
+  if (scenario === 'part_usage') {
+    const { input_tokens: _in, total_tokens: _total, ...part } = final.usage as Json
+    final.usage = part
   }
   if (scenario === 'fail_stream') {
     events.splice(4)

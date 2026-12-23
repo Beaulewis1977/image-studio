@@ -600,6 +600,8 @@ export interface StudioApi {
    */
   aiFilePreview(card: string): Promise<FileCardContent | null>
   clearFileAccessLog(): Promise<void>
+  /** A line was added to the access log, or it was cleared (the PC's window only). */
+  onFileAccessLogChanged(cb: () => void): () => void
 
   // ─── Gallery (Phase 4) ───
   /** Search and filter the gallery (from the records; no file is opened). */

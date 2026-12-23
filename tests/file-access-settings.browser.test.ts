@@ -236,6 +236,35 @@ describe('Settings → File access', () => {
     }
   })
 
+  it('the access log: a new line shows by itself, without Refresh (1.12.1)', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    const page = await openApp(h, { fileFolders: true })
+    try {
+      await openFileAccess(page)
+      const log = page.locator('[data-setting-id="files.log"]')
+      await log.locator('[data-log-empty]').waitFor()
+      await setFiles(
+        page,
+        `files.log = [{ t: 1, by: 'ai', action: 'read', folderId: 'a1b2c3d4e5f60718', folder: 'Art', names: ['notes.md'], sent: false }]
+         for (const changed of files.logListeners) changed()`
+      )
+      await expect
+        .poll(() => log.locator('[data-log-action]').first().textContent())
+        .toContain('Read Art › notes.md · not sent')
+      // Settings closed: nobody listens any more.
+      await page.keyboard.press('Alt+ArrowLeft')
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (globalThis as unknown as { stub: Stub }).stub.files.logListeners.length
+          )
+        )
+        .toBe(0)
+    } finally {
+      await closePage(page)
+    }
+  })
+
   it('the AI’s lines: marked AI, what it sent where (never content), and “The AI only” (Phase 12b)', async ({
     skip
   }) => {

@@ -29,6 +29,7 @@ import {
 import type { NewModel } from '@shared/new-models'
 import {
   cancelChat,
+  chainCarried,
   endedChat,
   resumeChat,
   runChat as runStream,
@@ -228,6 +229,7 @@ export class OpenAIProvider implements Provider {
         throw new ProviderError(
           {
             ...err.info,
+            quoted: undefined,
             title: 'Reasoning effort not accepted',
             message: `${info?.label ?? req.model} doesn’t accept the reasoning effort “${effortLabel(effort)}” (OpenAI refused it; nothing was charged). The Chat picker now uses “${effortLabel(next)}” for this model, and the app remembers this for a week. Send again to use it.`,
             retryable: false,
@@ -277,6 +279,7 @@ export class OpenAIProvider implements Provider {
   }
 
   readonly chat = {
+    carried: (req: ChatRequest) => chainCarried(req),
     run: async (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> => {
       try {
         return await this.withEffort(req, () => this.runOnce(req, ctx))
@@ -328,6 +331,7 @@ export class OpenAIProvider implements Provider {
           gif === 'gif'
             ? {
                 ...err.info,
+                quoted: undefined,
                 title: 'GIF not available',
                 message: `OpenAI refused GIF output for ${name} (nothing was charged). Animated GIF is a preview your account may not have yet. The app won’t offer GIF for this model for a week (Settings → Providers & accounts shows it). Pick another format to make a still image.`,
                 retryable: false,
@@ -335,6 +339,7 @@ export class OpenAIProvider implements Provider {
               }
             : {
                 ...err.info,
+                quoted: undefined,
                 title: 'Too many pixels for one GIF',
                 message: `OpenAI says this GIF doesn’t fit ${name}’s limits (nothing was charged). Use fewer frames, a smaller size or fewer images.`,
                 retryable: false
@@ -355,6 +360,7 @@ export class OpenAIProvider implements Provider {
           throw new ProviderError(
             {
               ...err.info,
+              quoted: undefined,
               title: 'Option not accepted',
               message: `OpenAI refused the ${label} you picked for ${info?.label ?? model} (nothing was charged): your account may not have SVG model selection. Pick Default as the ${label} to make it without one.`,
               retryable: false,
@@ -366,6 +372,7 @@ export class OpenAIProvider implements Provider {
         throw new ProviderError(
           {
             ...err.info,
+            quoted: undefined,
             title: 'Option not accepted',
             message: `${info?.label ?? model} doesn’t accept ${label} (OpenAI refused the request; nothing was charged). The app won’t send it to this model for a week (Settings → Providers & accounts shows it). Retry to make it without it.`,
             retryable: false,

@@ -7,6 +7,7 @@
 // "If your request fails with a 400 or 500 error, you won't be charged"
 // (billing.md, FAQ), so those are never counted.
 
+import { quoting } from '@shared/errors'
 import type { ErrorInfo } from '@shared/providers/types'
 
 export const GEMINI_BILLING_PAGE = 'https://aistudio.google.com/billing'
@@ -39,6 +40,14 @@ function bodyError(body: unknown): { code?: string; message?: string } {
 
 /** A Gemini error code (and HTTP status, when there is one) in the app's terms. */
 export function geminiError(
+  code: string | undefined,
+  message: string | undefined,
+  status?: number
+): ErrorInfo {
+  return quoting(errorInfo(code, message, status), message)
+}
+
+function errorInfo(
   code: string | undefined,
   message: string | undefined,
   status?: number
@@ -193,14 +202,14 @@ export function geminiError(
         retryable: true
       }
   }
-  if (status === 401) return geminiError('authentication', message, status)
-  if (status === 402) return geminiError('payment_required', message, status)
-  if (status === 403) return geminiError('permission_denied', message, status)
-  if (status === 404) return geminiError('not_found', message, status)
-  if (status === 429) return geminiError('rate_limit_exceeded', message, status)
-  if (status === 400) return geminiError('invalid_request', message, status)
-  if (status === 503) return geminiError('service_unavailable', message, status)
-  if (status === 504) return geminiError('deadline_exceeded', message, status)
+  if (status === 401) return errorInfo('authentication', message, status)
+  if (status === 402) return errorInfo('payment_required', message, status)
+  if (status === 403) return errorInfo('permission_denied', message, status)
+  if (status === 404) return errorInfo('not_found', message, status)
+  if (status === 429) return errorInfo('rate_limit_exceeded', message, status)
+  if (status === 400) return errorInfo('invalid_request', message, status)
+  if (status === 503) return errorInfo('service_unavailable', message, status)
+  if (status === 504) return errorInfo('deadline_exceeded', message, status)
   return {
     ...base,
     kind: 'server',

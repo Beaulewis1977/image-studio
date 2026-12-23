@@ -3,11 +3,130 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
-## Unreleased: ready to go public (docs only)
+## 1.12.1: Money and data fixes
+
+A fix release: spending limits see everything OpenAI bills, cards never keep
+a provider's own error text, and an attached file's copy is never left behind
+without its record; and small fixes. No new dependencies, hosts or settings.
+
+### Fixed
+
+- **Spending limits see everything OpenAI bills.** With Resumable replies on,
+  a new message used to go on from the reply OpenAI keeps, and was billed for
+  all it holds: the model's hidden reasoning too, which the estimate, the
+  ask-above limit, the budgets and the daily cap couldn't see. Every new
+  message and every Retry now sends the whole chat from the app's own copy
+  (as with a branch, or Resumable replies off), so what's checked is what's
+  sent. A reply that was cut off can still be picked up again.
+- A reply's own tool steps still go on from its step before. Such a step's
+  estimate and the daily cap's hold now count the tokens OpenAI reported for
+  that step, plus what's new (never less than before): what an earlier step's
+  tools returned was missed after the app was closed and reopened in the
+  middle of a reply.
+- An OpenAI reply that finishes without its whole usage (its input and output
+  tokens) counts what was held for it, and says so, as for a custom endpoint.
+  It counted $0 before, and its hold was let go. What the image tool reported
+  still gives its images their own cost (in the gallery and exports), never
+  counted twice.
+- **A failed or stopped reply is never missing from the next message.** With
+  OpenAI chat models, what such a reply had said or made (an image, say)
+  could silently be left out of what the chat model got next.
+- **Tool, image and video cards never keep the provider's own error text**
+  (it can quote your prompt): not on the card, not on the phone, and the chat
+  model isn't told it. They say "The request failed", with the kind of error
+  and its HTTP status, as 1.12.0 does for replies that read your files. The
+  app's own words stay: a safety refusal, "Daily cap reached", "Too large to
+  keep", an option a model doesn't take.
+- **An attached file's copy and its record are saved together, or not at
+  all** (images, files, audio, copies without location, masks and markup).
+  When the record couldn't be saved, the copy was left in the app's data
+  folder, and attaching the file again could say it worked with nothing
+  saved. Now the app takes back the copy it just made (only that file, with
+  exactly the bytes it wrote) and says nothing was attached. Your own file is
+  never touched, and generated images are never removed. The same file
+  attached twice at once is one copy.
+- A copy the app made before (without location, a PNG copy, a smaller one) is
+  used again only while its file is there and its record is saved; a missing
+  one is made again. The same for an image or audio file attached again: a
+  missing copy is replaced once, and later attaches use that one (before,
+  each attach made another).
+- **What Google keeps:** 55 days was right, but the app cited the wrong page
+  for it, and PRIVACY.md and the README said Google gives no number. Google's
+  abuse monitoring page does: prompts, their context and the output, 55 days
+  (https://aistudio.google.com/docs/usage-policies, checked 2026-12-22). It
+  names no tier, so the file card and Settings → Video & animation no longer
+  say "on the paid tier".
+- The keyboard shortcuts sheet (`?`) fits the window: three columns, and it
+  scrolls in a small one.
+- A text file under 1 KB shows its size in bytes ("Text, 10 B"), not "1 KB".
+- Settings → File access: the access log shows new lines as they're written,
+  without Refresh.
+
+### Added
+
+- `LICENSE.txt` is installed with the app, next to
+  `THIRD_PARTY_NOTICES.txt`; the build fails if either is missing.
+
+### Known limits
+
+- With an OpenAI chat model every message sends the whole chat, so a long
+  chat's messages may cost a little more input than before (OpenAI's prompt
+  caching may still apply). The model gets the chat as the app has it: not its
+  own earlier reasoning, and only the newest three images as pictures (older
+  ones as a line of text, as with a branch).
+- A reply picked up after a restart in a later step, when OpenAI reported no
+  tokens for it: its next step is sent from the app's copy, which doesn't
+  have what the earlier steps' tools returned; the model may ask for it
+  again (each call goes through the gate).
+- An OpenAI reply that doesn't finish normally, and whose usage OpenAI doesn't
+  report, is "may have been charged", as before 1.12.1: what was held for it
+  counts toward that day only (the daily cap) and isn't added to the month's
+  spend. That's one you stopped (also when it finished at OpenAI just as you
+  pressed Stop), one that failed or was cut off by the app closing, and one
+  read back later without usage. If OpenAI reports the usage later, that's
+  counted.
+- When a Stop can't be confirmed (OpenAI may still be running the reply), what
+  was held for it also goes at midnight, though it may still be charged. The
+  next start cancels it again and reads it back; its cost counts only if
+  OpenAI reports it.
+- Without the provider's words, a refused image or video says less about why
+  (its kind and HTTP status), and the chat model can't correct itself from
+  them. Send the prompt in Direct mode to see them: an error on a reply
+  itself (not on a card) still shows the provider's own words, on the phone
+  too.
+- The prompt on an image or video card, like a reply, can quote what the AI
+  read from your files, and shows on your paired phone with the rest of the
+  chat (a file card's content never does).
+- Cards saved before 1.12.1 keep the text they had.
+- If the app closes in the moment between writing an attached file's copy
+  and saving its record, the copy stays in the data folder unrecorded.
+- The screenshots' check reads text, not pixels (as before).
+- AI file writes, planned for 1.12.1 in 1.12.0's notes, aren't in this
+  release: later, not scheduled.
+- Kept: the Known limits of 1.9.1 to 1.12.0.
+
+### Behind the scenes
+
+- `ChatOps.carried` (what a provider's stored response holds for a reply's
+  next step; OpenAI's `chainCarried`), `ErrorInfo.quoted` with `quoting()`
+  and `cardError()` in `src/shared/errors.ts`,
+  `src/main/edits/save-copy.ts`, `files:logChanged` (the PC's window only). The fake OpenAI server bills a
+  continued response whole, as OpenAI does.
+- The custom endpoints' browser tests wait for Settings and for the
+  endpoints' list as events, with no limit of their own (one failed in CI on
+  a slow runner).
+- `npm run screenshots` also refuses Google keys, email addresses, tailnet
+  names other than the sample ones, and the names in
+  `scripts/private-names.local.txt` (your own list, git-ignored, one a line;
+  it warns when there's none), and reads the page's text as it's shown, so a
+  name with &, < or quotes is found too. The rules are in `scripts/shot-guard.cjs`.
+- Each fix was undone once on purpose and a test failed.
+
+## Docs, 2026-12-19 to 2026-12-21: ready to go public
 
 The repository gets a license, a security policy, a privacy note and a fresh
-README, ready to be made public. The app itself doesn't change (no new
-version).
+README, ready to be made public. The app itself didn't change (no new
+version; it's part of 1.12.1).
 
 ### Added
 
@@ -44,13 +163,6 @@ version).
 
 - Git history, older releases and pull requests still hold what was moved
   (history isn't rewritten).
-- Found while checking the docs: Google's pages (checked 2026-12-19) give no
-  number of days for the abuse-monitoring logs of paid-tier requests (its
-  terms say "for a limited period of time"). The 55 days in the app's file
-  card and in Settings → Video & animation (and in CLAUDE.md and the notes
-  of 1.2.0 and 1.12.0) is how long Google keeps stored interactions, which the app never
-  uses (it sends store: false). The app's wording isn't changed here (that's
-  a code change); PRIVACY.md has the current wording.
 
 ## 1.12.0: The AI can read your folders (when you say so)
 

@@ -131,12 +131,14 @@ export function tooLargeText(size: number, max: number): string {
 /** Extensions for the file dialog (and the phone's picker). */
 export const DOC_EXTENSIONS = ['pdf', ...Object.keys(TEXT_TYPES)]
 
-/** "PDF, 340 KB" / "Text, 4 KB" */
+/** "PDF, 340 KB" / "Text, 4 KB" / "Text, 10 B" */
 export function describeFile(f: { kind: DocKind; bytes: number }): string {
   const size =
     f.bytes >= 1024 * 1024
       ? `${(f.bytes / 1024 / 1024).toFixed(1)} MB`
-      : `${Math.max(1, Math.round(f.bytes / 1024))} KB`
+      : f.bytes >= 1024
+        ? `${Math.round(f.bytes / 1024)} KB`
+        : `${f.bytes} B`
   if (f.kind === 'text') return `Text, ${size}`
   return `PDF, ${size}`
 }

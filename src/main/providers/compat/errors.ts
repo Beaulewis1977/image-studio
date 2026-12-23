@@ -7,6 +7,7 @@
 // Together, Groq, Fireworks, DeepInfra, Mistral, Ollama, LM Studio, vLLM,
 // llama.cpp, LocalAI): 402 is "out of credit" where it's documented.
 
+import { quoting } from '@shared/errors'
 import type { ErrorInfo } from '@shared/providers/types'
 
 type Json = Record<string, unknown>
@@ -33,6 +34,15 @@ const FILTERED = /content[_ ]?(filter|policy)|moderation|safety|flagged/i
 
 /** An error the endpoint answered (HTTP status and body) in the app's terms. */
 export function compatError(
+  name: string,
+  status: number,
+  body: unknown,
+  retryAfter?: string | null
+): ErrorInfo {
+  return quoting(errorInfo(name, status, body, retryAfter), bodyError(body).message)
+}
+
+function errorInfo(
   name: string,
   status: number,
   body: unknown,

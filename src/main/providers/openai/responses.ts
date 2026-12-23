@@ -16,15 +16,22 @@
 //   is journaled before anything else; after a dropped stream or a restart the
 //   reply continues with GET /responses/{id}?stream=true&starting_after=<seq>,
 //   or is read whole with GET /responses/{id} once it's done. Never sent twice.
-// - Not resumable: `store: false`, and the whole conversation is sent each
-//   turn (no previous_response_id).
+// - Not resumable: `store: false`, and the whole conversation is sent at each
+//   step (no previous_response_id).
 // - The app's instructions go in a `developer` message at the start of the
 //   input: on GPT-6.2 the top-level `instructions` are added after the input,
 //   and aren't carried over by previous_response_id.
-// - previous_response_id is used while the chain is valid (same model, same
-//   branch, the same instructions, under 29 days old: stored responses are kept
-//   "at least 30 days"). Otherwise the context is rebuilt from the app's copy
-//   (GPT-6.2 drops reasoning items when earlier history or the model changes).
+// - previous_response_id is used only between a reply's own tool steps
+//   (1.12.1), while the chain is valid (same model, the same instructions,
+//   stored, its usage reported). Every new message and every Retry sends the
+//   whole conversation from the app's copy.
+// - A chain is billed whole: "Even when using `previous_response_id`, all
+//   previous input tokens for responses in the chain are billed as input
+//   tokens" (conversation-state guide, checked 2026-12-22), earlier reasoning
+//   included where the model keeps it (reasoning guide). So the note keeps the
+//   input and output tokens OpenAI reported for the response, and a request
+//   that continues it is bounded by them (chainCarried, 1.12.1); none
+//   reported, and it isn't continued.
 // - A chained step sends only the new items: the tool outputs, never the
 //   continued response's own function calls or text again (1.7.1). Checked
 //   2026-12-03: the function-calling guide's previous_response_id examples
@@ -230,7 +237,7 @@ export function imageToolConfig(model: string, o: ImageOptions): Json {
   return t
 }
 
-/** Does the note from the last turn still describe this conversation? */
+/** Does this step go on from the reply's step before it (previous_response_id)? */
 export function chainValid(req: ChatRequest, now: number): boolean {
   const s = req.state
   if (!req.resumable || !s || s.provider !== OPENAI_ID || s.model !== req.model) return false
@@ -239,12 +246,36 @@ export function chainValid(req: ChatRequest, now: number): boolean {
   // A response sent with store: false (resumable replies off) isn't kept at
   // OpenAI: it can't be continued, even after the setting is turned on.
   if (s.data.stored !== true) return false
+  // What it holds isn't known (no usage reported, or a note from before
+  // 1.12.1): it couldn't be bounded, so the chat goes whole.
+  if (typeof s.data.tokens !== 'number' || s.data.tokens <= 0) return false
   if (s.data.instructions !== hash(req.instructions)) return false
   if (s.count < 1 || s.count > req.context.length) return false
   // A chat with a file you attached (Phase 11) is always sent whole from the
   // app's own copy, so each file is checked (size, SHA-256) before it goes.
   if (req.context.some((i) => i.role === 'user' && i.files?.length)) return false
+  // Only between a reply's own steps (1.12.1): right after what the stored
+  // response was sent comes its own step (the app's `<reply>#<step>` item),
+  // then only that step's tool results. A new message or a Retry goes whole,
+  // so its estimate and gate count all of what's sent (a chain holds earlier
+  // reasoning they can't see), and a failed or stopped reply is never missing.
+  const [step, ...rest] = req.context.slice(s.count)
+  if (step?.role !== 'assistant' || !step.key.includes('#')) return false
+  if (rest.some((i) => i.role === 'assistant')) return false
   return req.context[s.count - 1]?.key === s.lastKey
+}
+
+/**
+ * What OpenAI has for a request that continues a stored response (ChatOps.carried).
+ * That response's own item in the app's copy counts as new: images its
+ * built-in tool made aren't in its reported tokens.
+ */
+export function chainCarried(
+  req: ChatRequest,
+  now = Date.now()
+): { tokens: number; from: number } | undefined {
+  if (!chainValid(req, now)) return undefined
+  return { tokens: req.state!.data.tokens as number, from: req.state!.count }
 }
 
 export async function buildBody(
@@ -313,6 +344,12 @@ export async function buildBody(
 
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
+}
+
+/** Both the input and the output tokens are reported: anything less isn't its cost. */
+function usageReported(resp: Json): boolean {
+  const u = (resp.usage ?? {}) as Json
+  return num(u.input_tokens) > 0 && typeof u.output_tokens === 'number' && u.output_tokens >= 0
 }
 
 /** Response.usage (and tool_usage.image_gen) → usage lines. */
@@ -440,7 +477,8 @@ function itemDone(t: Turn, item: Json): void {
 function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: string): void {
   for (const item of outputItems(resp)) itemDone(t, item)
   const imageModel = t.imageModel ?? t.req.nativeImage?.model
-  let lines = responseUsage(resp, t.req.model, imageModel)
+  const reported = responseUsage(resp, t.req.model, imageModel)
+  let lines = reported
   // Images made, but the tool's usage wasn't reported ("can be omitted"): estimated.
   if (
     t.images.size &&
@@ -456,11 +494,22 @@ function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: str
     )
     if (est) lines = [...lines, ...est.map((l) => ({ ...l, estimated: true }))]
   }
+  // Usage counts only when it's whole; anything less (none, or part of it)
+  // settles at exactly what was held for it, as for a custom endpoint (1.12.1).
+  const whole = usageReported(resp)
+  if (!whole)
+    t.ctx.emit({
+      type: 'notice',
+      text: 'OpenAI didn’t report what this reply used, so what was held for it is counted.'
+    })
   t.finished = {
     status,
     ...(reason ? { reason } : {}),
     toolCalls: [...t.toolCalls.values()],
-    usage: lines,
+    usage: whole ? lines : [],
+    ...(whole
+      ? {}
+      : { usageMissing: true, imageUsage: reported.filter((l) => l.category === 'image') }),
     response: resp
   }
 }
@@ -589,8 +638,10 @@ function outcome(
 ): ChatOutcome {
   const f = t.finished!
   const last = req.context[req.context.length - 1]
+  const used = (f.response.usage ?? {}) as Json
   const state: ChatState | undefined =
-    t.responseId && last
+    // Never continued when its usage wasn't reported: what it holds isn't known.
+    t.responseId && last && !f.usageMissing
       ? {
           provider: OPENAI_ID,
           model: req.model,
@@ -601,7 +652,9 @@ function outcome(
           data: {
             responseId: t.responseId,
             instructions: hash(req.instructions),
-            stored: !!req.resumable
+            stored: !!req.resumable,
+            // What the next request that continues it is billed for again.
+            tokens: num(used.input_tokens) + num(used.output_tokens)
           }
         }
       : undefined
@@ -610,6 +663,7 @@ function outcome(
     ...(f.reason ? { reason: f.reason } : {}),
     toolCalls: f.toolCalls,
     usage: f.usage,
+    ...(f.usageMissing ? { usageMissing: true, imageUsage: f.imageUsage } : {}),
     ...(state ? { state } : {})
   }
 }
@@ -929,8 +983,9 @@ export async function endedChat(
   const calls = outputItems(resp).filter((i) => i.type === 'image_generation_call')
   const imageModel =
     typeof handle.data?.imageModel === 'string' ? handle.data.imageModel : undefined
-  const reported = !!resp.usage && typeof resp.usage === 'object'
-  let usage: UsageLine[] | null = reported ? responseUsage(resp, model, imageModel) : null
+  let usage: UsageLine[] | null = usageReported(resp)
+    ? responseUsage(resp, model, imageModel)
+    : null
   // Any image call (one cancelled part-way, or with only a partial image, too)
   // may have cost something: usage without the image tool's isn't the whole cost.
   if (usage && calls.length && !usage.some((l) => l.category === 'image')) usage = null

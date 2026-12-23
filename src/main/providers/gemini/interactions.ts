@@ -849,7 +849,10 @@ export async function runImages(
       {
         ...geminiError('no_image', undefined),
         ...(one.text
-          ? { message: `No image came back. Google’s model said: “${one.text.slice(0, 300)}”` }
+          ? {
+              message: `No image came back. Google’s model said: “${one.text.slice(0, 300)}”`,
+              quoted: true as const
+            }
           : {})
       },
       'maybe'

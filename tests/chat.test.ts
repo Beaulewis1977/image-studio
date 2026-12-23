@@ -100,7 +100,7 @@ describe('chat mode with the provider’s own image tool (OpenAI + OpenAI)', () 
     expect(asset.cost?.usd).toBeGreaterThan(0)
   })
 
-  it('continues the provider’s chain next turn, and rebuilds it from the app’s copy after a branch', async () => {
+  it('sends every new message whole, from the app’s copy (1.12.1), after a branch too', async () => {
     h = await chatHarness('chat-chain')
     const s = h.chat.createSession()
     await h.chat.send(s.id, h.draft('Draw a lighthouse'))
@@ -109,10 +109,15 @@ describe('chat mode with the provider’s own image tool (OpenAI + OpenAI)', () 
     await h.idle(s.id)
     const [first, second] = responseBodies(h)
     expect(first.previous_response_id).toBeUndefined()
-    expect(typeof second.previous_response_id).toBe('string')
-    // Only the new message is sent with the chain (no developer message again).
-    expect(second.input).toHaveLength(1)
-    // A branch has no chain: its context is rebuilt from the copy (the earlier image included as pixels).
+    // Never continued from OpenAI's stored reply: the instructions, the chat so
+    // far (the image it made too) and the new message.
+    expect(second.previous_response_id).toBeUndefined()
+    const whole = JSON.stringify(second.input)
+    expect((second.input as { role?: string }[])[0].role).toBe('developer')
+    expect(whole).toContain('Draw a lighthouse')
+    expect(whole).toContain('data:image/png;base64,')
+    expect(whole).toContain('Make the sky darker')
+    // A branch too: its context is rebuilt from the copy (the earlier image included as pixels).
     const ms = await h.messages(s.id)
     const branch = await h.chat.branchSession(s.id, reply(ms).id)
     await h.chat.send(branch.id, h.draft('Same lighthouse, at dawn'))

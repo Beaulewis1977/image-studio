@@ -195,10 +195,13 @@ export function entryLine(
 //   store: false, never as a resumable reply, whatever Settings → Advanced →
 //   Resumable replies says (round 2 of the review), so only the abuse logs
 //   apply to it.
-// - Google: the app sends store: false (nothing kept for later turns); on the
-//   paid tier Google's abuse-monitoring logs keep prompts and responses 55
-//   days (https://aistudio.google.com/docs/interactions-overview, data
-//   retention; CLAUDE.md Phase 9b).
+// - Google: the app sends store: false (nothing kept for later turns); its
+//   abuse monitoring keeps the prompts, their context and the output: "Google
+//   retains the following data for fifty-five (55) days for the purposes of
+//   detecting and preventing violations of the Prohibited Use Policy"
+//   (https://aistudio.google.com/docs/usage-policies, checked 2026-12-22; no
+//   tier is named there. Its terms say "for a limited period of time":
+//   https://aistudio.google.com/docs/terms).
 // - A custom endpoint: its own terms.
 
 /** How long the provider keeps what's sent, in plain words. */
@@ -206,7 +209,7 @@ export function keepsWords(provider: string, kind: string | undefined): string {
   if (provider === 'openai')
     return 'OpenAI doesn’t store it for later (a request with anything from your files goes with store: false), but its abuse-monitoring logs may keep it up to 30 days.'
   if (provider === 'google')
-    return 'Google doesn’t store it for later (the app sends store: false), but on the paid tier its abuse-monitoring logs keep prompts and responses 55 days.'
+    return 'Google doesn’t store it for later (the app sends store: false), but its abuse monitoring keeps prompts and responses for 55 days.'
   if (kind === 'custom') return 'How long it’s kept depends on this endpoint (see its terms).'
   return 'How long it’s kept depends on this provider.'
 }

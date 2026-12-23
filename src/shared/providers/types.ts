@@ -362,6 +362,11 @@ export interface ErrorInfo {
   title: string
   /** What happened and what to do. Never contains a key. */
   message: string
+  /**
+   * `message` holds the provider's own words, which may quote the prompt
+   * (1.12.1): a tool, image or video card never keeps them (cardError).
+   */
+  quoted?: true
   /** A retry may work (after retryAfterMs when given). Billing and safety errors never retry. */
   retryable?: boolean
   retryAfterMs?: number

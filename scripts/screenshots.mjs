@@ -5,13 +5,16 @@
 //
 // Usage: npm run screenshots   (builds first; writes docs/screenshots/*.png)
 //
-// The "no real data" check: before every capture, the page's whole HTML and
-// the values typed into its fields are searched for this PC's user name, home
-// folder and checkout path (in any slash form), this PC's time zone (its IANA
-// name and its Windows name) and for anything that looks like a real OpenAI
-// key. If any is found, the script stops and nothing more is saved. It reads
-// text, not pixels: what's drawn on a canvas or shown in an image isn't
-// checked, so look over the new shots before committing them.
+// The "no real data" check: before every capture, the page's whole HTML, the
+// text it shows and what's in its fields are searched for this PC's user name,
+// home folder and checkout path (in any slash form), this PC's time zone (its
+// IANA name and its Windows name), anything that looks like a real OpenAI or
+// Google key, an email address, a tailnet other than the sample ones, and the
+// names in scripts/private-names.local.txt (yours, git-ignored: one a line; a
+// warning when it isn't there). The rules are in shot-guard.cjs. If any is
+// found, the script stops and nothing more is saved. It reads text, not
+// pixels: what's drawn on a canvas or shown in an image isn't checked, so look
+// over the new shots before committing them.
 //
 // The app and the phone's browser run at UTC (TZ=UTC; the phone's context
 // timezoneId), so no shot shows this PC's time zone (Billing's settings name
@@ -27,6 +30,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron, chromium } from 'playwright'
 import electronPath from 'electron'
+import shotGuard from './shot-guard.cjs'
+
+const { PRIVATE_LIST, pageText, privateNames, realData } = shotGuard
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const out = join(root, 'docs', 'screenshots')
@@ -34,36 +40,26 @@ mkdirSync(out, { recursive: true })
 
 const user = userInfo().username
 const forms = (p) => [p, p.replace(/\\/g, '/'), p.replace(/\\/g, '\\\\')]
-const forbidden = [...forms(homedir()), ...forms(root), ...(user.length >= 3 ? [user] : [])].map(
-  (s) => s.toLowerCase()
-)
 // This PC's time zone, read here (this script runs in it; the app doesn't).
 const pcZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const pcZoneName = /\(([^)]+)\)\s*$/.exec(new Date().toString())?.[1]
-const zones = [pcZone, pcZoneName]
-  .filter((z) => z && !/^(etc\/)?(utc|gmt)$|coordinated universal time/i.test(z))
-  .map((z) => z.toLowerCase())
-const realKey = /\bsk-(?!fake-)[A-Za-z0-9_-]{12,}/
+const names = privateNames(join(root, PRIVATE_LIST))
+if (!names?.length)
+  console.warn(
+    `Warning: ${PRIVATE_LIST} isn't there, or is empty (one private name a line, git-ignored), so private project names aren't checked.`
+  )
+const pc = {
+  user: user.length >= 3 ? user : undefined,
+  paths: [...forms(homedir()), ...forms(root)],
+  zones: [pcZone, pcZoneName].filter(
+    (z) => z && !/^(etc\/)?(utc|gmt)$|coordinated universal time/i.test(z)
+  ),
+  names: names ?? []
+}
 
 async function assertNoRealData(win, name) {
-  // A field's typed value isn't in the HTML (only its starting value is).
-  const html = (
-    await win.evaluate(() =>
-      [
-        document.documentElement.outerHTML,
-        ...[...document.querySelectorAll('input, textarea')].map((field) => field.value)
-      ].join('\n')
-    )
-  ).toLowerCase()
-  const hit = forbidden.find((f) => html.includes(f))
-  if (hit)
-    throw new Error(
-      `Screenshot “${name}” would show real data (${hit === user.toLowerCase() ? 'the user name' : 'a real path'}). Nothing saved.`
-    )
-  if (realKey.test(html))
-    throw new Error(`Screenshot “${name}” would show something like a real API key. Nothing saved.`)
-  if (zones.some((z) => html.includes(z)))
-    throw new Error(`Screenshot “${name}” would show this PC's time zone. Nothing saved.`)
+  const found = realData(await win.evaluate(pageText), pc)
+  if (found) throw new Error(`Screenshot “${name}” would show ${found}. Nothing saved.`)
 }
 
 async function launch(opts = {}) {
