@@ -19,7 +19,7 @@ import type { Message } from '@shared/chat'
 import type { Asset, Project, Session, TrashItem } from '@shared/entities'
 import { sampleChats } from './chats'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
-import type { KeyBox } from '../services/secrets'
+import { keyFingerprint, type KeyBox, type SecretsService } from '../services/secrets'
 import { encodePng, sampleImage } from './png'
 import { prepareSampleFolders } from './files'
 import { perfLibrary } from './perf'
@@ -92,6 +92,27 @@ export const fixturesKeyBox: KeyBox = {
     if (!s.startsWith('fixtures:')) throw new Error('Not a fixtures key')
     return { result: [...s.slice('fixtures:'.length)].reverse().join('') }
   }
+}
+
+/**
+ * A provider's fake key in use, unless one that works already is (the
+ * fixtures folder is kept between runs, so it may hold keys of any name, or a
+ * fake key in an older form that isn't taken any more): the same key saved
+ * before is used again, and a name that's taken gets a number.
+ */
+export async function seedFixtureKey(
+  secrets: Pick<SecretsService, 'get' | 'keyRef' | 'use' | 'add' | 'status'>,
+  provider: string,
+  name: string,
+  key: string
+): Promise<void> {
+  if (await secrets.get('api', provider)) return
+  const same = secrets.keyRef(provider, keyFingerprint(key).slice(0, 16))
+  if (same) return void (await secrets.use(provider, same.id))
+  const taken = (secrets.status().providers[provider]?.keys ?? []).map((k) => k.name.toLowerCase())
+  let free = name
+  for (let n = 2; taken.includes(free.toLowerCase()); n++) free = `${name} ${n}`
+  await secrets.add(provider, free, key)
 }
 
 /** Write a file only if it doesn't exist (never overwrite). */
