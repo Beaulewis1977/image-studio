@@ -39,6 +39,7 @@ import {
   ANIMATE_OUTPUT_TOKENS,
   DRAW_OUTPUT_TOKENS,
   drawsCode,
+  SVG_TOOLS,
   dropWorkingNotes,
   layerOptions,
   mergeOverrides,
@@ -179,7 +180,7 @@ import {
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { currentDrawing, drawGuidance } from '../tools/draw-tools'
-import { ANIMATE_SVG, SVG_TOOLS } from '../tools/media-tools'
+import { ANIMATE_SVG } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
 import { ToolRegistry, type AnyTool } from '../tools/registry'

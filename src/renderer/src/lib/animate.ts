@@ -1,12 +1,15 @@
 // "Animate…" on an SVG (Phase 7b): hands the SVG to a chat's composer, which
 // sends the next message as "Animate SVG" (the chat model writes an animated
-// SVG; its worst case is in the estimate).
+// SVG; its worst case is in the estimate). "Change this drawing…" (1.14.0)
+// likewise: the chat's Create becomes "Code drawing (SVG)", with this drawing.
 
 import { useEffect } from 'react'
 
 export interface AnimatePick {
   sourceId: string | null
   name?: string
+  /** "Change this drawing…": a code drawing from this one, not "Animate SVG". */
+  change?: boolean
 }
 
 const pending = new Map<string, AnimatePick>()

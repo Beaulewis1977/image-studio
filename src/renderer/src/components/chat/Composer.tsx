@@ -36,7 +36,7 @@ import { FileTray } from './FileTray'
 import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
 import { useReuseInbox, type ReusePick } from '@/lib/reuse'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
-import { withPreset, type SendOptionsPatch } from '@shared/chat'
+import { drawsCode, withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
 import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
@@ -165,7 +165,17 @@ export function Composer({
   const [estimate, setEstimate] = useState<Estimate | null>(null)
   /** "Animate SVG" for the next message (Phase 7b): the chat writes an animated SVG. */
   const [animate, setAnimate] = useState<AnimatePick | null>(null)
-  useAnimateInbox(sessionId, setAnimate)
+  /** A code drawing of the next message: the drawing you picked to change (1.14.0). */
+  const [drawFrom, setDrawFrom] = useState<{ id: string; name?: string } | null>(null)
+  useAnimateInbox(
+    sessionId,
+    useCallback((p: AnimatePick) => {
+      if (!p.change || !p.sourceId) return setAnimate(p)
+      setAnimate(null)
+      setDrawFrom({ id: p.sourceId, ...(p.name ? { name: p.name } : {}) })
+    }, [])
+  )
+  const drawRef = useRef<() => void>(() => undefined)
   const [sending, setSending] = useState(false)
   const [items, setItemsState] = useState<TrayItem[]>(() => trays.get(draftKey) ?? [])
   const itemsRef = useRef(items)
@@ -444,6 +454,13 @@ export function Composer({
   }
   // Reuse in Direct (its refs are declared with the composer's state above).
   useEffect(() => {
+    // "Change this drawing…" (1.14.0): Create becomes "Code drawing (SVG)".
+    drawRef.current = () => {
+      const on = { mode: 'chat' as const, codeDrawing: true }
+      setOpts((o) => (o ? { ...o, ...on } : o))
+      if (presetBase.current) presetBase.current = { ...presetBase.current, ...on }
+      if (sessionId) void api.setSessionOptions(sessionId, on).catch(() => undefined)
+    }
     reuseRef.current = (p: ReusePick) => {
       // A prompt helper's "Use in Direct" (Phase 14b): only the prompt goes in
       // (Direct mode); your images, masks and settings stay as they are.
@@ -495,6 +512,11 @@ export function Composer({
       })
     }
   })
+  // … once this chat's options are in.
+  const loaded = !!opts
+  useEffect(() => {
+    if (drawFrom && loaded) drawRef.current()
+  }, [drawFrom, loaded])
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
@@ -536,7 +558,8 @@ export function Composer({
           text: withPreset(text, preset) || ' ',
           ...(items.length ? { attachments: toAttachments(items) } : {}),
           ...(files.length ? { files: files.map((f) => f.assetId) } : {}),
-          ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {})
+          ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
+          ...(drawFrom && drawsCode(opts) ? { drawFrom: drawFrom.id } : {})
         })
         .then(
           (e) => setEstimate(e),
@@ -560,7 +583,7 @@ export function Composer({
       else setHelperEst(null)
     }, 300)
     return () => window.clearTimeout(t)
-  }, [opts, text, sessionId, items, files, preset, animate])
+  }, [opts, text, sessionId, items, files, preset, animate, drawFrom])
 
   if (!opts) return <div className="h-[120px]" />
 
@@ -614,16 +637,17 @@ export function Composer({
     if (sessionId && Object.keys(saved).length)
       void api.setSessionOptions(sessionId, saved).catch(() => undefined)
   }
+  const drawing = drawsCode(opts)
   const pick = (kind: ModelKind, r: ModelRef): void => {
     if (kind === 'chat') {
       const e = coerceEffort(opts.reasoningEffort, modelInfo(catalog, r)?.chat)
       change({ chatModel: r, reasoningEffort: e.value })
       if (e.changes.length) toast('Adjusted', { description: e.changes.join(' · ') })
-    } else if (kind === 'video') change({ videoModel: r })
+    } else if (kind === 'video') change({ videoModel: r, codeDrawing: false })
     else {
       const info = modelInfo(catalog, r)
       const c = coerceImageOptions(opts.image, imageCapsOf(catalog, r), info?.label)
-      change({ imageModel: r, image: c.value })
+      change({ imageModel: r, image: c.value, codeDrawing: false })
       if (c.changes.length)
         toast(`Adjusted for ${info?.label ?? r.model}`, { description: c.changes.join(' · ') })
     }
@@ -699,6 +723,7 @@ export function Composer({
         trayIds: new Set(tray.map((x) => x.assetId)),
         fileIds: new Set(filesRef.current.map((f) => f.assetId)),
         animate,
+        drawFrom,
         fileName,
         promptBy,
         presetTurn: presetTurn.current
@@ -713,6 +738,7 @@ export function Composer({
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
         ...(filesRef.current.length ? { files: filesRef.current.map((f) => f.assetId) } : {}),
         ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
+        ...(drawFrom && drawsCode(opts) && !animate ? { drawFrom: drawFrom.id } : {}),
         ...(fileName.trim() ? { fileName: fileName.trim() } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
@@ -726,6 +752,7 @@ export function Composer({
       setItems((cur) => cur.filter((x) => !sent.trayIds.has(x.assetId)))
       setFiles((cur) => cur.filter((f) => !sent.fileIds.has(f.assetId)))
       setAnimate((cur) => (cur === sent.animate ? null : cur))
+      setDrawFrom((cur) => (cur === sent.drawFrom ? null : cur))
       setFileName((cur) => (cur === sent.fileName ? '' : cur))
       setPromptBy((cur) => (cur === sent.promptBy ? null : cur))
       // A preset picked or let go meanwhile is for the next message.
@@ -1005,6 +1032,23 @@ ${notesBlock}`
           </button>
         </div>
       )}
+      {drawFrom && drawing && !animate && (
+        <div
+          className="mx-3 mt-2 flex items-center gap-2 rounded-md border border-border bg-secondary/50 px-2 py-1 text-2xs"
+          data-draw-chip
+        >
+          <Sparkles className="size-3.5 text-primary" />
+          <span className="min-w-0 truncate">Change this drawing: {drawFrom.name}</span>
+          <button
+            type="button"
+            aria-label="Don’t change this drawing"
+            className="ml-auto rounded p-0.5 text-muted-foreground hover:bg-secondary"
+            onClick={() => setDrawFrom(null)}
+          >
+            <X className="size-3" />
+          </button>
+        </div>
+      )}
       <FileTray
         files={files}
         {...(!items.length && estimate?.inputProblem ? { problem: estimate.inputProblem } : {})}
@@ -1171,7 +1215,7 @@ ${notesBlock}`
             </Button>
           </Tooltip>
         )}
-        {opts.mode === 'chat' && (
+        {opts.mode === 'chat' && !drawing && (
           <Tooltip content="Animate SVG: the chat writes an animated SVG (text tokens only; its worst case is in the estimate)">
             <Button
               size="icon-sm"
@@ -1324,126 +1368,136 @@ ${notesBlock}`
               ariaLabel="Create model"
               value={{ image: opts.imageModel, video: opts.videoModel }}
               onPick={pick}
+              {...(opts.mode === 'chat'
+                ? {
+                    codeDrawing: { on: drawing, onPick: () => change({ codeDrawing: true }) }
+                  }
+                : {})}
               className="h-7 max-w-[240px] border-transparent bg-secondary text-[12.5px] shadow-none"
             />
-            <Popover>
-              <Tooltip content="Options">
-                <PopoverTrigger asChild>
-                  <Button size="icon-sm" variant="ghost" aria-label="Options">
-                    <SlidersHorizontal />
-                  </Button>
-                </PopoverTrigger>
-              </Tooltip>
-              <PopoverContent className="w-[420px]" align="start" data-options-popover>
-                <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-                  {imageLabel}
-                </div>
-                <OptionRow label="Size">
-                  <SizeControl
-                    key={opts.imageModel.model}
-                    value={opts.image.size}
-                    caps={imageCaps}
-                    label={imageLabel}
-                    width={220}
-                    onChange={(size) => change({ image: { ...opts.image, size } })}
-                  />
-                </OptionRow>
-                <OptionRow label="Print size">
-                  <PrintControl
-                    value={opts.print ?? undefined}
-                    image={opts.image}
-                    caps={imageCaps}
-                    onChange={(print, size) =>
-                      change({
-                        // None is an explicit null: saved, so a project default never comes back.
-                        print: print ?? null,
-                        ...(size ? { image: { ...opts.image, size } } : {})
-                      })
-                    }
-                  />
-                </OptionRow>
-                {imageCaps.qualities.length > 0 && (
-                  <OptionRow label="Quality">
-                    <QualityControl
-                      value={opts.image.quality}
+            {/* A code drawing has none of the image model's options. */}
+            {!drawing && (
+              <Popover>
+                <Tooltip content="Options">
+                  <PopoverTrigger asChild>
+                    <Button size="icon-sm" variant="ghost" aria-label="Options">
+                      <SlidersHorizontal />
+                    </Button>
+                  </PopoverTrigger>
+                </Tooltip>
+                <PopoverContent className="w-[420px]" align="start" data-options-popover>
+                  <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+                    {imageLabel}
+                  </div>
+                  <OptionRow label="Size">
+                    <SizeControl
+                      key={opts.imageModel.model}
+                      value={opts.image.size}
                       caps={imageCaps}
                       label={imageLabel}
-                      onChange={(quality) => change({ image: { ...opts.image, quality } })}
+                      width={220}
+                      onChange={(size) => change({ image: { ...opts.image, size } })}
                     />
                   </OptionRow>
-                )}
-                <OptionRow label="Images">
-                  <CountControl
-                    value={opts.image.count}
-                    max={
-                      imageCaps.singleImageFormats?.includes(opts.image.format)
-                        ? 1
-                        : imageCaps.maxCount
-                    }
-                    onChange={(count) => change({ image: { ...opts.image, count } })}
-                  />
-                </OptionRow>
-                {imageCaps.formats.length > 1 && (
-                  <OptionRow label="Format">
-                    <FormatControl
-                      value={opts.image.format}
+                  <OptionRow label="Print size">
+                    <PrintControl
+                      value={opts.print ?? undefined}
+                      image={opts.image}
                       caps={imageCaps}
-                      label={imageLabel}
-                      onChange={(format) => change({ image: { ...opts.image, format } })}
-                    />
-                  </OptionRow>
-                )}
-                {imageCaps.backgrounds.length > 1 && (
-                  <OptionRow label="Background">
-                    <BackgroundControl
-                      value={opts.image.background}
-                      format={opts.image.format}
-                      caps={imageCaps}
-                      label={imageLabel}
-                      onChange={(background) => change({ image: { ...opts.image, background } })}
-                    />
-                  </OptionRow>
-                )}
-                {imageCaps.maxPartialImages > 0 && (
-                  <OptionRow label="Previews">
-                    <PartialsControl
-                      value={opts.stream ? opts.image.partialImages : 0}
-                      caps={imageCaps}
-                      format={opts.image.format}
-                      onChange={(n) =>
-                        change({ stream: n > 0, image: { ...opts.image, partialImages: n } })
+                      onChange={(print, size) =>
+                        change({
+                          // None is an explicit null: saved, so a project default never comes back.
+                          print: print ?? null,
+                          ...(size ? { image: { ...opts.image, size } } : {})
+                        })
                       }
                     />
                   </OptionRow>
-                )}
-                <ExtrasControls
-                  values={opts.image}
-                  caps={imageCaps}
-                  provider={opts.imageModel.provider}
-                  onChange={(id, v) =>
-                    change({ image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } } })
-                  }
-                  row={(spec, control) => (
-                    <OptionRow key={spec.id} label={spec.label}>
-                      {control}
+                  {imageCaps.qualities.length > 0 && (
+                    <OptionRow label="Quality">
+                      <QualityControl
+                        value={opts.image.quality}
+                        caps={imageCaps}
+                        label={imageLabel}
+                        onChange={(quality) => change({ image: { ...opts.image, quality } })}
+                      />
                     </OptionRow>
                   )}
-                />
-                <GifNote values={opts.image} caps={imageCaps} />
-                {videoInfo?.video && (
-                  <div className="mt-3 border-t pt-2" data-video-popover>
-                    <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
-                      Video
-                    </div>
-                    <VideoOptionsFields
-                      value={opts.video}
-                      model={videoInfo}
-                      onChange={(video) => change({ video })}
+                  <OptionRow label="Images">
+                    <CountControl
+                      value={opts.image.count}
+                      max={
+                        imageCaps.singleImageFormats?.includes(opts.image.format)
+                          ? 1
+                          : imageCaps.maxCount
+                      }
+                      onChange={(count) => change({ image: { ...opts.image, count } })}
                     />
-                  </div>
-                )}
-              </PopoverContent>
-            </Popover>
+                  </OptionRow>
+                  {imageCaps.formats.length > 1 && (
+                    <OptionRow label="Format">
+                      <FormatControl
+                        value={opts.image.format}
+                        caps={imageCaps}
+                        label={imageLabel}
+                        onChange={(format) => change({ image: { ...opts.image, format } })}
+                      />
+                    </OptionRow>
+                  )}
+                  {imageCaps.backgrounds.length > 1 && (
+                    <OptionRow label="Background">
+                      <BackgroundControl
+                        value={opts.image.background}
+                        format={opts.image.format}
+                        caps={imageCaps}
+                        label={imageLabel}
+                        onChange={(background) => change({ image: { ...opts.image, background } })}
+                      />
+                    </OptionRow>
+                  )}
+                  {imageCaps.maxPartialImages > 0 && (
+                    <OptionRow label="Previews">
+                      <PartialsControl
+                        value={opts.stream ? opts.image.partialImages : 0}
+                        caps={imageCaps}
+                        format={opts.image.format}
+                        onChange={(n) =>
+                          change({ stream: n > 0, image: { ...opts.image, partialImages: n } })
+                        }
+                      />
+                    </OptionRow>
+                  )}
+                  <ExtrasControls
+                    values={opts.image}
+                    caps={imageCaps}
+                    provider={opts.imageModel.provider}
+                    onChange={(id, v) =>
+                      change({
+                        image: { ...opts.image, extras: { ...opts.image.extras, [id]: v } }
+                      })
+                    }
+                    row={(spec, control) => (
+                      <OptionRow key={spec.id} label={spec.label}>
+                        {control}
+                      </OptionRow>
+                    )}
+                  />
+                  <GifNote values={opts.image} caps={imageCaps} />
+                  {videoInfo?.video && (
+                    <div className="mt-3 border-t pt-2" data-video-popover>
+                      <div className="mb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
+                        Video
+                      </div>
+                      <VideoOptionsFields
+                        value={opts.video}
+                        model={videoInfo}
+                        onChange={(video) => change({ video })}
+                      />
+                    </div>
+                  )}
+                </PopoverContent>
+              </Popover>
+            )}
           </>
         )}
         <div className="ml-auto flex items-center gap-2">

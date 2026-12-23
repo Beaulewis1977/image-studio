@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Brush,
+  Code,
   Copy,
   Download,
   Eraser,
@@ -39,7 +40,7 @@ import {
   Printer
 } from 'lucide-react'
 import { PrintSaveDialog } from '../print/PrintSaveDialog'
-import { keptCheckLine, type KeepInfo, type ReplyImage } from '@shared/chat'
+import { isCodeDrawing, keptCheckLine, type KeepInfo, type ReplyImage } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { useChats } from '@/lib/chat'
@@ -70,6 +71,7 @@ import { showInPhoneGallery } from '@/lib/phone-nav'
 import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
 import { ConvertPanel } from '../media/ConvertPanel'
+import { SvgCodeDialog, TooComplexLine } from '../media/SvgCode'
 import { animateInComposer } from '@/lib/animate'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
@@ -284,10 +286,22 @@ function ImageCardInner({
   /** The image's record isn't there (moved to the Trash from the gallery). */
   const [gone, setGone] = useState(false)
   const [reload, setReload] = useState(0)
+  /** Times the picture has loaded (an SVG's drawing check is known then). */
+  const [loaded, setLoaded] = useState(0)
+  const [code, setCode] = useState(false)
   // A video (a conversion) can't go to an image model: no Edit, mask, markup,
   // variations, regenerate, background or reference for it.
   const sessionId = asset?.media === 'video' ? undefined : chatId
   const converted = asset?.lineage?.kind === 'convert'
+  // The chat model drew it as code (1.14.0): changed as code too, never by an image model.
+  const drawn = isCodeDrawing(asset)
+  const svg = !!asset?.mime?.includes('svg')
+  const changeDrawing = (): void => {
+    if (!asset || !sessionId) return
+    animateInComposer(sessionId, { sourceId: asset.id, name: asset.name, change: true })
+    toast('In the composer: say what to change')
+    document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')?.focus()
+  }
   const toComposer = (role: 'edit' | 'reference', openMask?: 'mask' | 'markup'): void => {
     if (!asset || !sessionId) return
     sendToComposer(sessionId, fromAsset(asset, role), openMask ? { openMask } : undefined)
@@ -383,6 +397,7 @@ function ImageCardInner({
   const large = !isMoving(asset) && isLargeImage(asset)
   return (
     <figure className="group relative w-fit max-w-full" data-image-card="done">
+      {code && asset && <SvgCodeDialog asset={asset} onOpenChange={setCode} />}
       {/* The picture and its Pause button (on the picture, not over the caption). */}
       <div className="relative">
         <button
@@ -415,6 +430,7 @@ function ImageCardInner({
               src={imageUrl(item.assetId, 'thumb-512')}
               alt={prompt || 'Generated image'}
               loading="lazy"
+              onLoad={() => setLoaded((n) => n + 1)}
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
               {...(large ? { 'data-shown-smaller': true } : {})}
             />
@@ -422,6 +438,7 @@ function ImageCardInner({
         </button>
         {isMoving(asset) && <PlayToggle playback={playback} />}
       </div>
+      <TooComplexLine asset={asset} loaded={loaded} />
       {large && asset && (
         <p className="mt-1 text-[11.5px] text-muted-foreground" data-card-smaller>
           {phone
@@ -431,7 +448,12 @@ function ImageCardInner({
       )}
       <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
         <Action label="Open full size" icon={<Maximize2 />} onClick={() => setOpen(true)} />
-        {sessionId && <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />}
+        {sessionId && !drawn && (
+          <Action label="Edit" icon={<Pencil />} onClick={() => toComposer('edit')} />
+        )}
+        {sessionId && drawn && (
+          <Action label="Change this drawing" icon={<Pencil />} onClick={changeDrawing} />
+        )}
         {asset && (
           <Tooltip content={asset.favorite ? 'Remove from favorites' : 'Add to favorites'}>
             <Button
@@ -478,7 +500,7 @@ function ImageCardInner({
             </DropdownMenuTrigger>
           </Tooltip>
           <DropdownMenuContent align="end" data-image-menu>
-            {sessionId && (
+            {sessionId && !drawn && (
               <>
                 <DropdownMenuItem onSelect={() => toComposer('edit', 'mask')}>
                   <Brush /> Mask edit…
@@ -503,7 +525,12 @@ function ImageCardInner({
                 <DropdownMenuSeparator />
               </>
             )}
-            {sessionId && asset?.mime?.includes('svg') && (
+            {sessionId && svg && (
+              <DropdownMenuItem onSelect={changeDrawing} data-card-change-drawing>
+                <Pencil /> Change this drawing…
+              </DropdownMenuItem>
+            )}
+            {sessionId && asset && svg && (
               <DropdownMenuItem
                 onSelect={() => {
                   animateInComposer(sessionId, { sourceId: asset.id, name: asset.name })
@@ -513,6 +540,11 @@ function ImageCardInner({
                 data-card-animate
               >
                 <Sparkles /> Animate…
+              </DropdownMenuItem>
+            )}
+            {!phone && svg && (
+              <DropdownMenuItem onSelect={() => setCode(true)} data-card-code>
+                <Code /> View code
               </DropdownMenuItem>
             )}
             {!phone && asset && (

@@ -148,6 +148,19 @@ export const ANIMATE_OUTPUT_TOKENS = 100_000
 export const DRAW_OUTPUT_TOKENS = 32_000
 export const DRAW_MAX_SVG_BYTES = 100 * 1024
 
+/** The tools whose arguments hold SVG code the chat model wrote. */
+export const SVG_TOOLS: readonly string[] = ['animate_svg', 'draw_svg', 'edit_svg']
+
+/**
+ * A picture the chat model drew as code: no image model made it, so there's
+ * nothing to vary, regenerate or paint a mask for.
+ */
+export function isCodeDrawing(
+  a: { format: string; tool?: { name: string } } | null | undefined
+): boolean {
+  return a?.format === 'svg' && SVG_TOOLS.includes(a.tool?.name ?? '')
+}
+
 /** This message is a code drawing (Chat mode only: Direct and General ignore the choice). */
 export function drawsCode(send: Pick<SendOptions, 'mode' | 'codeDrawing'>): boolean {
   return send.mode === 'chat' && !!send.codeDrawing

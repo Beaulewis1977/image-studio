@@ -4,11 +4,13 @@
 // for tool outputs), the models and options, the cost, the file, the chat it
 // came from (click to open it at that message), and its versions (lineage).
 
+import { SvgCodeDialog, TooComplexLine } from '../media/SvgCode'
 import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
   Copy,
   FolderOpen,
+  Code,
   ImageOff,
   Maximize2,
   MessageSquare,
@@ -28,7 +30,7 @@ import { formatBytes } from '@shared/format'
 import { optionValueLabel } from '@shared/options'
 import { describeFile } from '@shared/documents'
 import { originLabel } from '@shared/gallery'
-import { keptCheckLine } from '@shared/chat'
+import { isCodeDrawing, keptCheckLine } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
 import { modelLabel, providerLabel, useCatalog } from '@/lib/models'
@@ -74,6 +76,9 @@ export function DetailPanel({
   }
   const [tree, setTree] = useState<Tree | null>(null)
   const [converting, setConverting] = useState(false)
+  const [code, setCode] = useState(false)
+  /** Times the picture has loaded (an SVG's drawing check is known then). */
+  const [loaded, setLoaded] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -188,6 +193,7 @@ export function DetailPanel({
                 src={a.format === 'svg' ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')}
                 alt=""
                 className="size-full object-contain"
+                onLoad={() => setLoaded((n) => n + 1)}
               />
             ) : (
               <span className="flex flex-col items-center gap-1 text-muted-foreground">
@@ -197,6 +203,7 @@ export function DetailPanel({
             )}
           </button>
         )}
+        <TooComplexLine asset={a} loaded={loaded} />
 
         {d.file !== 'ok' && (
           <div
@@ -255,7 +262,13 @@ export function DetailPanel({
               <Film /> Convert…
             </Button>
           )}
+          {code && <SvgCodeDialog asset={a} onOpenChange={setCode} />}
           {converting && <ConvertPanel ids={[a.id]} open onOpenChange={setConverting} />}
+          {a.mime?.includes('svg') && (
+            <Button size="sm" variant="outline" onClick={() => setCode(true)} data-detail-code>
+              <Code /> View code
+            </Button>
+          )}
           {a.mime?.includes('svg') && (
             <Button
               size="sm"
@@ -352,7 +365,7 @@ export function DetailPanel({
             <Fact label="Attached as">{a.originalName}</Fact>
           )}
           {a.imageRef && (
-            <Fact label="Image model">
+            <Fact label={isCodeDrawing(a) ? 'Drawn by' : 'Image model'}>
               {providerLabel(catalog, a.imageRef.provider)} · {modelLabel(catalog, a.imageRef)}
             </Fact>
           )}

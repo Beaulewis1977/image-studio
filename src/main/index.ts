@@ -658,10 +658,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     asset: (id) => db.assets.get(id),
     record: (id, svgDrawn) => {
       const a = db.assets.get(id)
-      if (!a) return
-      db.assets.put({ ...a, svgDrawn })
-      // A card or the details showing it hears that it can't be previewed.
-      if (!svgDrawn.ok) images.changed(id)
+      if (a) db.assets.put({ ...a, svgDrawn })
     }
   })
   const convert = new ConvertService({

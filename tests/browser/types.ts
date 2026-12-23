@@ -4,6 +4,8 @@ import type { RenameEffect } from '../../src/shared/gallery'
 export interface StubOptions {
   /** Start without a key (the first-run setup). */
   noKey?: boolean
+  /** A code drawing in the "Cozy reading nook" chat (1.14.0); heavy: it isn't drawn live. */
+  codeDrawing?: 'ok' | 'heavy'
   /**
    * Batch (Phase 15): a main folder and a job "Recipe test A" with 120
    * recipes, 6 of them done (see stub-batch.ts).

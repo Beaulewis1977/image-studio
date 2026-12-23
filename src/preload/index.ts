@@ -124,6 +124,7 @@ const api: StudioApi = {
     invoke('chat:estimateAction', sid, base, action, o),
   runImageAction: (sid, base, action, o) => invoke('chat:runAction', sid, base, action, o),
   copyImage: (id) => invoke('assets:copy', id),
+  svgCode: (id) => invoke('assets:svgCode', id),
   showImageInFolder: (id) => invoke('assets:show', id),
   saveImageCopy: (id) => invoke('assets:saveCopy', id),
 
