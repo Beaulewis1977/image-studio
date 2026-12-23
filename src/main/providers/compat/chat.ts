@@ -22,7 +22,7 @@ import { missingPrices, type EndpointModel } from '@shared/endpoints'
 import { parseSse } from '../../net/sse'
 import { fileText } from '../context-files'
 import { IMAGE_NOT_SENT, imageLine, pixelsToSend } from '../context-images'
-import { fillNulls, geminiSchema } from '../gemini/interactions'
+import { fillNulls, plainSchema } from '../plain-schema'
 import {
   ProviderError,
   type ChatContext,
@@ -179,7 +179,7 @@ function joinText(parts: Json[]): string {
 function toolsOf(tools: ToolDef[]): Json[] {
   return tools.map((t) => ({
     type: 'function',
-    function: { name: t.name, description: t.description, parameters: geminiSchema(t.parameters) }
+    function: { name: t.name, description: t.description, parameters: plainSchema(t.parameters) }
   }))
 }
 

@@ -9,13 +9,12 @@ import { ProviderError, type ContextImage, type ContextItem } from '../src/main/
 import { geminiError, classifyGeminiError } from '../src/main/providers/gemini/errors'
 import { boundImage, geminiPrices, chatHint } from '../src/main/providers/gemini/prices'
 import {
-  fillNulls,
-  geminiSchema,
   imageUsage,
   knownSteps,
   runImages,
   toInput
 } from '../src/main/providers/gemini/interactions'
+import { fillNulls, plainSchema } from '../src/main/providers/plain-schema'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { startFakeGemini, FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
@@ -141,7 +140,7 @@ describe('tool schemas', () => {
     required: ['prompt', 'count', 'mode']
   }
   it('strict-mode nullables become optional fields Gemini takes', () => {
-    expect(geminiSchema(schema)).toEqual({
+    expect(plainSchema(schema)).toEqual({
       type: 'object',
       properties: {
         prompt: { type: 'string' },
