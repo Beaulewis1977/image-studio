@@ -492,3 +492,23 @@ describe('changing a drawing', () => {
     )
   })
 })
+
+it('fixtures mode has something to show: a beach, then its sun changes (OpenAI and Claude)', async () => {
+  for (const chatModel of [OPENAI_CHAT, CLAUDE_CHAT]) {
+    await start('draw-fixtures')
+    const s = h.chat.createSession()
+    for (const text of ['Draw a sunny beach', 'Make the sun bigger']) {
+      await h.chat.send(s.id, drawing(text, { chatModel }))
+      expect(reply(await h.idle(s.id)).status).toBe('done')
+    }
+    const files = await Promise.all(
+      saved()
+        .sort((a, b) => (a.parentId ? 1 : 0) - (b.parentId ? 1 : 0))
+        .map((a) => readFile(a.path, 'utf8'))
+    )
+    expect(files).toHaveLength(2)
+    expect(files[1]).toBe(files[0].replace('r="50"', 'r="75"'))
+    await h.close()
+  }
+  await start('draw-fixtures')
+})

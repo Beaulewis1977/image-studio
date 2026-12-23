@@ -52,7 +52,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
 import { sampleGif } from '../../src/main/fixtures/gif'
 import { checkEdit, type EditSeen } from './edits'
-import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
+import { echoed, isScripted, sampleDrawing, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -206,7 +206,11 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           step: stepOf(items.slice(lastUser + 1), (it) => it.type === 'function_call_output')
         }
       : undefined
-  const scripted = script ? scriptedCalls(script.prompt, script.step, fnNames) : []
+  const scripted = script
+    ? scriptedCalls(script.prompt, script.step, fnNames)
+    : wantsImage && !afterTool
+      ? sampleDrawing(JSON.stringify(body.input), fnNames)
+      : []
   // Skills (Phase 14a, tests only): a message with "skill:<name>" reads that
   // skill with load_skill first (when it's offered) and makes the image in the
   // next step; with "samestep" it does both in one step (the case the app
