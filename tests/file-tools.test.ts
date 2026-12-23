@@ -1752,6 +1752,9 @@ describe('Claude (1.13.0)', () => {
     expect(asked(e)).toHaveLength(1)
     expect(all(e)).not.toContain('A fox at dawn')
     expect(t.file?.keeps).toMatch(/Anthropic/)
+    // Its tokens are counted (Claude's estimate counts input as cache writes; review 1, 6).
+    expect(t.file!.adds!.tokens).toBe(Math.ceil(t.file!.chars! / 2.5))
+    expect(t.file!.adds!.usd).toBeGreaterThan(0)
     await e.h.ok(s.id, a.id, t.key)
     expect(reply(await e.h.idle(s.id)).status).toBe('done')
     const last = asked(e)[1]

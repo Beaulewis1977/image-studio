@@ -50,7 +50,7 @@ import {
   type RequestOrigin
 } from '@shared/gate'
 import { FILE_REFUSED_TELL, keepsWords } from '@shared/file-tools'
-import { costOf } from '@shared/pricing'
+import { costOf, INPUT_UNITS } from '@shared/pricing'
 import { ZERO_COST, type Cost, type UsageLine } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
 import type { ProviderRegistry } from '../providers/registry'
@@ -173,7 +173,7 @@ export class ToolRunner {
     const without = e?.chat?.(ref.model, 0, 0)
     if (!withIt || !without) return { tokens: Math.ceil(Math.max(0, chars) / 4), usd: null }
     const input = (lines: UsageLine[]): number =>
-      lines.filter((l) => l.unit === 'input_token').reduce((n, l) => n + l.quantity, 0)
+      lines.filter((l) => INPUT_UNITS.includes(l.unit)).reduce((n, l) => n + l.quantity, 0)
     const tokens = Math.max(0, input(withIt) - input(without))
     const a = costOf(withIt, this.h.registry.prices(), true)
     const b = costOf(without, this.h.registry.prices(), true)

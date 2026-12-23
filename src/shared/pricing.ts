@@ -46,6 +46,14 @@ export function findPrice(
   )
 }
 
+/** Every unit a chat request's input tokens may be counted in. */
+export const INPUT_UNITS: readonly PriceUnit[] = [
+  'input_token',
+  'cached_input_token',
+  'cache_write_token',
+  'cache_write_long_token'
+]
+
 /**
  * How the same input tokens may be billed instead of at the unit a bound
  * counts them as: not cached, read from the cache or written to it (never the
