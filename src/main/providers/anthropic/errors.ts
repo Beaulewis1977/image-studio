@@ -9,7 +9,7 @@
 // 2026-12-22), so an HTTP error is never counted. A connection that drops or
 // times out in the middle is still charged there: those may have been charged.
 
-import { quoting } from '@shared/errors'
+import { quoting, redactKeys } from '@shared/errors'
 import type { ErrorInfo } from '@shared/providers/types'
 
 export const ANTHROPIC_BILLING_PAGE = 'https://platform.claude.com/spending/billing'
@@ -32,7 +32,7 @@ export function bodyError(body: unknown): AnthropicErrorBody {
   const code = r.details && typeof r.details === 'object' ? r.details.error_code : undefined
   return {
     ...(typeof r.type === 'string' ? { type: r.type } : {}),
-    ...(typeof r.message === 'string' ? { message: r.message.slice(0, 600) } : {}),
+    ...(typeof r.message === 'string' ? { message: redactKeys(r.message.slice(0, 600)) } : {}),
     ...(typeof code === 'string' ? { code } : {})
   }
 }
@@ -191,7 +191,7 @@ export function classifyAnthropicError(
   retryAfterMs?: number
 ): ErrorInfo {
   const e = bodyError(body)
-  const text = typeof body === 'string' && !e.message ? body.slice(0, 200) : undefined
+  const text = typeof body === 'string' && !e.message ? redactKeys(body.slice(0, 200)) : undefined
   return anthropicError(text ? { ...e, message: text } : e, status, retryAfterMs)
 }
 

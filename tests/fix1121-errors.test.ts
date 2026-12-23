@@ -8,6 +8,7 @@ import { appError, cardError } from '../src/shared/errors'
 import type { ErrorInfo } from '../src/shared/providers/types'
 import { toPhone } from '../src/main/phone/scrub'
 import { compatError } from '../src/main/providers/compat/errors'
+import { classifyAnthropicError } from '../src/main/providers/anthropic/errors'
 import { classifyGeminiError, geminiError } from '../src/main/providers/gemini/errors'
 import { classifyApiError, classifyResponseError } from '../src/main/providers/openai/errors'
 import { ProviderError } from '../src/main/providers/types'
@@ -210,6 +211,22 @@ describe('no provider error with its own words goes unmarked', () => {
         checked(classifyGeminiError(status ?? 418, { error: { code, message: SAID } }))
         checked(classifyGeminiError(status ?? 418, SAID))
       }
+  })
+
+  it('Anthropic (1.13.0)', () => {
+    const types = [
+      undefined,
+      ...['invalid_request_error', 'authentication_error', 'billing_error', 'permission_error'],
+      ...['not_found_error', 'request_too_large', 'rate_limit_error', 'timeout_error'],
+      ...['overloaded_error', 'api_error', SAID]
+    ]
+    for (const type of types)
+      for (const status of statuses)
+        for (const code of [undefined, 'enforced_spend_limit_reached', SAID]) {
+          const error = { type, message: SAID, details: { error_code: code } }
+          checked(classifyAnthropicError(status ?? 418, { error }))
+          checked(classifyAnthropicError(status ?? 418, SAID))
+        }
   })
 
   it('a custom endpoint, whatever its error’s shape', () => {

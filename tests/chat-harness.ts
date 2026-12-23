@@ -38,6 +38,13 @@ import { GeminiClient } from '../src/main/providers/gemini/client'
 import { GeminiModels } from '../src/main/providers/gemini/models'
 import { GeminiProvider } from '../src/main/providers/gemini/provider'
 import {
+  FAKE_ANTHROPIC_KEY,
+  startFakeAnthropic,
+  type FakeAnthropic
+} from '../tools/fake-anthropic/server'
+import { AnthropicClient } from '../src/main/providers/anthropic/client'
+import { AnthropicProvider } from '../src/main/providers/anthropic/provider'
+import {
   FakecoProvider,
   FAKECO_KEY,
   startFakeco,
@@ -75,6 +82,8 @@ export interface HarnessExtras {
   trashedAssets?: ChatServiceDeps['trashedAssets']
   /** How long a resumed OpenAI reply waits queued before its note (1.7.2; default 2 min). */
   queuedNoteMs?: number
+  /** With the Anthropic provider and its fake server (1.13.0); `quietMs`: how long its stream may go quiet. */
+  anthropic?: boolean | { quietMs?: number }
   /** What file cards show (Phase 12b), shared with the test. */
   filePreviews?: ChatServiceDeps['filePreviews']
 }
@@ -127,6 +136,9 @@ export interface ChatHarness {
   /** The fake Gemini server (its key picks the scenario: geminiKey). */
   gemini: FakeGemini
   geminiKey: { value: string }
+  /** The fake Claude API (only with extras.anthropic). */
+  anthropic: FakeAnthropic
+  anthropicKey: { value: string }
   settings: AppSettings
   /** The OpenAI key (its sk-fake-<scenario>- prefix picks the fake server's scenario). */
   key: { value: string }
@@ -145,7 +157,7 @@ export interface ChatHarness {
   /** Every fetch the providers made went through this policy (as the app's guarded fetch). */
   policy: NetPolicy
   /** Hold the provider's next key reads (its requests wait right before the final check). */
-  holdKey(provider: 'openai' | 'google'): KeyHold
+  holdKey(provider: 'openai' | 'google' | 'anthropic'): KeyHold
   /**
    * Hold the image store's file reads (1.10.2): an estimate reading an Animate
    * SVG's source waits there until the test releases it.
@@ -183,6 +195,8 @@ export interface ChatHarness {
 
 export const GEMINI_CHAT = { provider: 'google', model: 'gemini-3.5-flash-lite' }
 export const GEMINI_IMAGE = { provider: 'google', model: 'gemini-3.1-flash-lite-image' }
+export const CLAUDE_CHAT = { provider: 'anthropic', model: 'claude-sonnet-5-6' }
+export const CLAUDE_HAIKU = { provider: 'anthropic', model: 'claude-haiku-5-5' }
 export const OPENAI_CHAT = { provider: 'openai', model: 'gpt-6.2-sol' }
 export const OPENAI_IMAGE = { provider: 'openai', model: 'gpt-image-2.6-sunburst' }
 export const FAKECO_CHAT = { provider: 'fakeco', model: 'fakeco-chat-1' }
@@ -207,6 +221,7 @@ export async function chatHarness(
   const fake = await startFakeOpenAI()
   const fakeco = await startFakeco()
   const gemini = await startFakeGemini()
+  const anthropic = extras.anthropic ? await startFakeAnthropic() : null
   const settings: AppSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
     ...patch,
@@ -227,6 +242,11 @@ export async function chatHarness(
           ...DEFAULT_PROVIDER_SPENDING,
           credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
         },
+        // And Anthropic (1.13.0).
+        anthropic: {
+          ...DEFAULT_PROVIDER_SPENDING,
+          credit: { ...DEFAULT_PROVIDER_SPENDING.credit, enabled: true, monthlyUsd: 1_000_000 }
+        },
         ...(patch.spending?.providers ?? {})
       }
     }
@@ -237,13 +257,14 @@ export async function chatHarness(
     bases: [
       checkApiBase(fake.base, true),
       checkApiBase(fakeco.base, true),
-      checkApiBase(gemini.base, true)
+      checkApiBase(gemini.base, true),
+      ...(anthropic ? [checkApiBase(anthropic.base, true)] : [])
     ],
     grants
   }
   const guarded = guardFetch(fetch, () => policy)
   const roots = (): string[] => [dataDir, lib.value]
-  const gates = { openai: keyGate(), google: keyGate() }
+  const gates = { openai: keyGate(), google: keyGate(), anthropic: keyGate() }
   const reads = keyGate()
   const answerCap = { value: Number.POSITIVE_INFINITY }
   const plain = createFetcher(guarded)
@@ -291,6 +312,19 @@ export async function chatHarness(
     },
     ...(extras.geminiStartTimer ? { startTimer: extras.geminiStartTimer(gemini) } : {})
   })
+  const anthropicKey = { value: FAKE_ANTHROPIC_KEY }
+  const anthropicClient =
+    anthropic &&
+    new AnthropicClient({
+      base: checkApiBase(anthropic.base, true),
+      fetcher: capped,
+      streamFetcher: createStreamFetcher(guarded),
+      getKey: async () => {
+        await gates.anthropic.wait()
+        return anthropicKey.value
+      },
+      ...(typeof extras.anthropic === 'object' ? extras.anthropic : {})
+    })
   const h = {
     dir,
     dataDir,
@@ -299,11 +333,13 @@ export async function chatHarness(
     fakeco,
     gemini,
     geminiKey,
+    anthropic,
+    anthropicKey,
     settings,
     key,
     grants,
     policy,
-    holdKey: (provider: 'openai' | 'google') => gates[provider].hold(),
+    holdKey: (provider: 'openai' | 'google' | 'anthropic') => gates[provider].hold(),
     holdReads: () => reads.hold(),
     answerCap
   } as ChatHarness
@@ -342,7 +378,10 @@ export async function chatHarness(
       added: () => settings.models.added,
       videoTiming: extras.videoTiming ?? { idleMs: 10_000 }
     })
-    const registry = new ProviderRegistry([openai, fc, google])
+    const claude =
+      anthropicClient &&
+      new AnthropicProvider({ client: () => anthropicClient, hasKey: () => !!anthropicKey.value })
+    const registry = new ProviderRegistry([openai, fc, google, ...(claude ? [claude] : [])])
     registry.setNewModels(() => settings.models.added)
     registry.setHidden(() => settings.models.hidden)
     // Your own prices, as the app reads them (Settings → Billing & budget).
@@ -519,6 +558,7 @@ export async function chatHarness(
     await fake.close()
     await fakeco.close()
     await gemini.close()
+    await anthropic?.close()
     if (stuck.length)
       throw new Error(
         `A reply was still running 20 s after it was stopped (chats ${stuck.join(', ')}); its folder ${dir} was kept`
