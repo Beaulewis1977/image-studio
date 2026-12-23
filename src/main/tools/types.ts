@@ -72,6 +72,8 @@ export interface TurnInfo {
   gifTool?: boolean
   /** A message sent as "Animate SVG" (animate_svg is offered). */
   animate?: boolean
+  /** A code drawing (1.14.0): only the drawing tools are offered. */
+  draw?: boolean
   /** Sent from the phone (convert_media isn't offered: the phone can't convert; nor the file tools). */
   phone?: boolean
   /** A "Write the prompt" message (Phase 14b): no file tools (Phase 12b). */
@@ -310,6 +312,8 @@ export interface ToolPlugin<A = unknown> {
    * other call.
    */
   detach?: boolean
+  /** A drawing tool (1.14.0): offered for a code drawing only, where nothing else is. */
+  draws?: boolean
   /**
    * Offered in General mode too (Phase 11 offers no tool there; Phase 12's
    * file tools will set this). Absent: never offered in General mode.

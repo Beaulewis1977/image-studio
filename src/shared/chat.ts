@@ -54,6 +54,12 @@ export interface SendOptions {
    */
   appImageTools?: boolean
   /**
+   * Create is "Code drawing (SVG)" (1.14.0; Chat mode only): the chat model
+   * draws with SVG code (draw_svg, edit_svg) instead of an image or video
+   * model. The image model picked stays as it is, and isn't used.
+   */
+  codeDrawing?: boolean
+  /**
    * The print size picked (Phase 14c): a copy, kept on the images it makes.
    * It only set `image.size`; nothing of it reaches the prompt. `null`: None
    * picked (saved with the chat, so a project's default never comes back).
@@ -128,6 +134,19 @@ export interface AnimateRequest {
  */
 export const ANIMATE_MAX_SVG_BYTES = 256 * 1024
 export const ANIMATE_OUTPUT_TOKENS = 100_000
+
+/**
+ * A code drawing (1.14.0): the most output tokens (thinking included) one
+ * request may use, counted before it's sent and sent as its limit; and the
+ * most SVG a drawing may be, so any drawing can be sent back to be changed.
+ */
+export const DRAW_OUTPUT_TOKENS = 32_000
+export const DRAW_MAX_SVG_BYTES = 100 * 1024
+
+/** This message is a code drawing (Chat mode only: Direct and General ignore the choice). */
+export function drawsCode(send: Pick<SendOptions, 'mode' | 'codeDrawing'>): boolean {
+  return send.mode === 'chat' && !!send.codeDrawing
+}
 
 /** Why a message waits for your OK. */
 export interface ConfirmNeed {
@@ -588,6 +607,7 @@ export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatc
     'stream',
     'skills',
     'appImageTools',
+    'codeDrawing',
     // A print size picked on Home goes with image.size (Phase 14c).
     'print'
   ] as const)

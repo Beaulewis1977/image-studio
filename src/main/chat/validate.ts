@@ -42,6 +42,7 @@ const sendOptions = z.object({
     .max(20)
     .optional(),
   appImageTools: z.boolean().optional(),
+  codeDrawing: z.boolean().optional(),
   // Phase 14c: the print size picked (a copy; it only set image.size).
   print: printSizeSchema.nullable().optional()
 })

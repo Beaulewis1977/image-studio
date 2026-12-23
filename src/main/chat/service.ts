@@ -37,6 +37,8 @@ import type {
 } from '@shared/chat'
 import {
   ANIMATE_OUTPUT_TOKENS,
+  DRAW_OUTPUT_TOKENS,
+  drawsCode,
   dropWorkingNotes,
   layerOptions,
   mergeOverrides,
@@ -367,7 +369,9 @@ export const FILES_CHANGED =
 const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits: LIMITS_STOPPED,
   charged: CHARGED_STOPPED,
-  files: FILES_CHANGED
+  files: FILES_CHANGED,
+  // The drawing is there: nothing to say.
+  drawn: ''
 }
 
 /**
@@ -1303,10 +1307,12 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    // A code drawing (1.14.0): the chat model draws; no image path at all.
+    const draw = drawsCode(send) && !animate
     // General mode (Phase 11): a text chat, no image path and no tools.
     const mode =
       resumeMode ??
-      (send.mode === 'general'
+      (send.mode === 'general' || draw
         ? 'none'
         : forced
           ? 'tools'
@@ -1321,6 +1327,7 @@ export class ChatService {
       imageInfo,
       videoInfo,
       ...(animate ? { animate: true } : {}),
+      ...(draw ? { draw: true } : {}),
       ...(phone ? { phone: true } : {}),
       ...(helper ? { helper: true } : {}),
       ...(recovered ? { recovered: true } : {}),
@@ -1509,7 +1516,8 @@ export class ChatService {
       ]
     }
     const out: UsedModel[] = [{ ref: send.chatModel, use: 'chat' }]
-    if (send.mode === 'general') return out
+    // A code drawing uses the chat model alone (a hidden image model doesn't stop it).
+    if (send.mode === 'general' || drawsCode(send)) return out
     out.push({ ref: send.imageModel, use: 'image' }, ...this.namedByOptions(send, [false, true]))
     const turn = this.turnFor(send, !!layered(m))
     for (const t of this.tools.offered(turn)) {
@@ -1685,7 +1693,8 @@ export class ChatService {
         fz
       )
       atMost = est.atMost
-      const chatLines = est.lines && draft.animate ? animateWorst(est.lines) : est.lines
+      const most = this.svgTokens(send, !!draft.animate)
+      const chatLines = est.lines && most ? svgWorst(est.lines, most) : est.lines
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
@@ -1693,6 +1702,7 @@ export class ChatService {
       // app's tool won't make one, so it isn't counted against the cap either.
       if (
         send.mode === 'chat' &&
+        !turn.draw &&
         imageInfo?.image &&
         !refusedFormat(send.image, imageInfo.image, imageInfo.label) &&
         (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
@@ -1759,7 +1769,7 @@ export class ChatService {
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : send.mode === 'general'
             ? `General: ${chatInfo?.label ?? send.chatModel.model}`
-            : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
+            : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${drawsCode(send) ? CODE_DRAWING : (imageInfo?.label ?? send.imageModel.model)}`,
       ...(includesImage ? { includesImage: true } : {}),
       ...(draft.animate && send.mode === 'chat'
         ? {
@@ -1777,7 +1787,9 @@ export class ChatService {
           ? { inputProblem: planBlocker(plan)! }
           : animateProblem && send.mode === 'chat'
             ? { inputProblem: animateProblem }
-            : {}),
+            : this.drawProblem(draft)
+              ? { inputProblem: this.drawProblem(draft)! }
+              : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
         : {})
@@ -2100,6 +2112,31 @@ export class ChatService {
       const blocker = planBlocker(this.plan(draft, draft.attachments))
       if (blocker) throw new Error(blocker)
     }
+    const cant = this.drawProblem(draft)
+    if (cant) throw new Error(cant)
+  }
+
+  /** Why a code drawing can't be sent as it is (null: it can, or it isn't one). */
+  private drawProblem(draft: Draft): string | null {
+    if (!drawsCode(draft) || draft.animate) return null
+    const info = this.d.registry.model(draft.chatModel)
+    if (!info?.chat?.functionTools)
+      return `${info?.label ?? draft.chatModel.model} can’t use the app’s tools, so it can’t draw with code: pick another chat model.`
+    if (draft.attachments?.some((a) => a.maskId || a.markupId))
+      return 'A painted mask or markup needs an image model: pick one in Create, or remove it to draw with code.'
+    return null
+  }
+
+  /**
+   * The most output tokens a message that writes an SVG may use in one
+   * request: "Animate SVG", or a code drawing (1.14.0; never more than its
+   * model can make). Undefined: it writes none.
+   */
+  private svgTokens(send: SendOptions, animate: boolean): number | undefined {
+    if (animate) return ANIMATE_OUTPUT_TOKENS
+    if (!drawsCode(send)) return undefined
+    const own = this.d.registry.model(send.chatModel)?.chat?.maxOutputTokens
+    return Math.min(DRAW_OUTPUT_TOKENS, own ?? DRAW_OUTPUT_TOKENS)
   }
 
   /** Send a message: now if the chat is free, or into the queue while a reply is under way. */
@@ -2922,7 +2959,8 @@ export class ChatService {
     native: boolean,
     opts: ImageOptions,
     inputs: ImageDims[] = [],
-    animate = false
+    /** It writes an SVG: the most output tokens it may use (svgTokens). */
+    most?: number
   ): Cost {
     const size = requestSize(req)
     const perToken = this.d.registry.get(send.chatModel.provider)?.estimate.charsPerToken ?? 4
@@ -2943,8 +2981,8 @@ export class ChatService {
       ? linesFor(requestSize({ ...req, context: req.context.slice(has.from) }), has.tokens)
       : null
     const raw = usd(chained) > usd(whole) ? chained : whole
-    // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
-    const lines = raw && animate ? animateWorst(raw) : raw
+    // It writes an SVG: all of it may come back as output tokens (its worst case).
+    const lines = raw && most ? svgWorst(raw, most) : raw
     let cost: Cost = lines
       ? costOf(lines, this.d.registry.prices(), true)
       : { lines: [], usd: 0, unknown: true, estimated: true }
@@ -2970,7 +3008,7 @@ export class ChatService {
     const worst = (ref: ModelRef): number | null => {
       const lines = this.d.registry.get(ref.provider)?.estimate.chat?.(ref.model, 0, 0)
       if (!lines) return null
-      const c = costOf(animateWorst(lines), this.d.registry.prices(), true)
+      const c = costOf(svgWorst(lines, ANIMATE_OUTPUT_TOKENS), this.d.registry.prices(), true)
       return c.unknown ? null : c.usd
     }
     const mine = worst(send.chatModel)
@@ -3740,13 +3778,17 @@ export class ChatService {
       // It can't read images (a new model without "Sees images"): text lines.
       ...(chatInfo?.chat?.imageInput === false ? { textOnly: true } : {})
     }
-    if (mode === 'none' && imageInfo?.image && send.mode !== 'general')
+    if (mode === 'none' && imageInfo?.image && send.mode !== 'general' && !turn.draw)
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         notices: [
           `${chatInfo?.label ?? send.chatModel.model} can’t use image tools, so this chat can’t make images. Pick another chat model to make them.`
         ]
       }))
+    // It writes an SVG ("Animate SVG", a code drawing): the most one request may use.
+    const most = this.svgTokens(send, !!user.animate)
+    /** Steps of a code drawing that called a drawing tool (the first, and one more try). */
+    let drew = 0
     const usage: UsageLine[] = []
     // The image tool's lines of steps whose own usage was missing: for the images' cost only.
     const imageUsage: UsageLine[] = []
@@ -3786,10 +3828,11 @@ export class ChatService {
       // between steps (what it already did is kept); a new message is needed.
       const ends = live.endsAfterStep
       if (round > 0 && ends) {
-        this.patch(sid, rt, asstId, (m) => ({
-          ...m,
-          notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
-        }))
+        if (STEP_END_NOTICE[ends])
+          this.patch(sid, rt, asstId, (m) => ({
+            ...m,
+            notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
+          }))
         // Each refused call's refusal is its result in the provider's note too.
         break
       }
@@ -3830,7 +3873,7 @@ export class ChatService {
         native,
         opts,
         this.inputDims(user.attachments),
-        !!user.animate
+        most
       )
       if (round > 0) {
         const next = await this.nextStep(sid, rt, asstId, live, estimate, native, user)
@@ -3852,7 +3895,7 @@ export class ChatService {
             native,
             opts,
             this.inputDims(user.attachments),
-            !!user.animate
+            most
           )
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
@@ -3887,19 +3930,16 @@ export class ChatService {
                 asstId,
                 estimate,
                 this.capOn() ? this.roundBound(send, req) : null,
-                // "Animate SVG": the request can't use more, so no more is held (review of PR #20).
-                user.animate
-                  ? Math.min(
-                      ANIMATE_OUTPUT_TOKENS,
-                      chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
-                    )
+                // It writes an SVG: the request can't use more, so no more is held (review of PR #20).
+                most
+                  ? Math.min(most, chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY)
                   : chatInfo?.chat?.maxOutputTokens
               )
-          // "Animate SVG": at most its worst case (the estimate counted exactly that).
-          const limit = user.animate
+          // It writes an SVG: at most its worst case (the estimate counted exactly that).
+          const limit = most
             ? Math.min(
                 maxOutputTokens ?? Number.POSITIVE_INFINITY,
-                ANIMATE_OUTPUT_TOKENS,
+                most,
                 chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
               )
             : maxOutputTokens
@@ -3948,7 +3988,7 @@ export class ChatService {
               native,
               opts,
               this.inputDims(user.attachments),
-              !!user.animate
+              most
             )
         }
         if (capped) break
@@ -4089,12 +4129,14 @@ export class ChatService {
             req.maxOutputTokens <
               Math.min(
                 chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY,
-                user.animate ? ANIMATE_OUTPUT_TOKENS : Number.POSITIVE_INFINITY
+                most ?? Number.POSITIVE_INFINITY
               )
               ? CAP_CUT
               : outcome.reason === 'max_output_tokens' && user.animate
                 ? ANIMATE_CUT
-                : incompleteNote(outcome.reason)
+                : outcome.reason === 'max_output_tokens' && turn.draw
+                  ? DRAW_CUT
+                  : incompleteNote(outcome.reason)
           ]
         }))
       // The reply goes on while the model calls the app's tools (built-in tools
@@ -4179,6 +4221,16 @@ export class ChatService {
         if (call.name === LOAD_SKILL && r.item.role === 'tool')
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
         if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
+      }
+      // A code drawing (1.14.0) ends once it's saved: no request more just to
+      // say so. One that couldn't be drawn may be tried once more (through the
+      // whole gate, like any step).
+      if (turn.draw) {
+        const mine = new Set(outcome.toolCalls.map((c) => c.id))
+        const saved = (rt.log.get(asstId)?.items ?? []).some(
+          (i) => i.type === 'tool' && mine.has(i.key) && i.status === 'done'
+        )
+        if (saved || ++drew >= DRAW_TRIES) live.endsAfterStep ??= 'drawn'
       }
       req = {
         ...req,
@@ -6014,14 +6066,23 @@ export const NO_EDIT =
 /** The SVG to animate goes as text: at most this much (after cleaning). */
 const ANIMATE_SOURCE_MAX = 100 * 1024
 
+/** What Create says for a code drawing (1.14.0). */
+const CODE_DRAWING = 'Code drawing (SVG)'
+
+/** Steps of a code drawing that may call a drawing tool: the first, and one more try. */
+const DRAW_TRIES = 2
+
+/** A code drawing cut at its limit. */
+const DRAW_CUT = `The drawing got too long (the app allows ${DRAW_OUTPUT_TOKENS.toLocaleString('en-US')} tokens for one, the model’s thinking included), so it wasn’t made. Ask for a simpler one, or lower the reasoning.`
+
 /** An "Animate SVG" reply cut at its limit. */
 const ANIMATE_CUT =
   'The animated SVG got too long (the app allows about 100,000 tokens for one): ask for a simpler animation.'
 
-/** A chat estimate with its output tokens at "Animate SVG"'s worst case. */
-function animateWorst(lines: UsageLine[]): UsageLine[] {
+/** A chat estimate with its output tokens at the most a request that writes an SVG may use. */
+function svgWorst(lines: UsageLine[], most: number): UsageLine[] {
   return lines.map((l) =>
-    l.unit === 'output_token' ? { ...l, quantity: Math.max(l.quantity, ANIMATE_OUTPUT_TOKENS) } : l
+    l.unit === 'output_token' ? { ...l, quantity: Math.max(l.quantity, most) } : l
   )
 }
 
