@@ -202,6 +202,11 @@ export function entryLine(
 //   (https://aistudio.google.com/docs/usage-policies, checked 2026-12-22; no
 //   tier is named there. Its terms say "for a limited period of time":
 //   https://aistudio.google.com/docs/terms).
+// - Anthropic: "we automatically delete inputs and outputs on our backend
+//   within 30 days of receipt or generation"; content flagged as breaking its
+//   Usage Policy is kept up to 2 years
+//   (https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data,
+//   checked 2026-12-22).
 // - A custom endpoint: its own terms.
 
 /** How long the provider keeps what's sent, in plain words. */
@@ -210,6 +215,8 @@ export function keepsWords(provider: string, kind: string | undefined): string {
     return 'OpenAI doesn’t store it for later (a request with anything from your files goes with store: false), but its abuse-monitoring logs may keep it up to 30 days.'
   if (provider === 'google')
     return 'Google doesn’t store it for later (the app sends store: false), but its abuse monitoring keeps prompts and responses for 55 days.'
+  if (provider === 'anthropic')
+    return 'Anthropic deletes what’s sent within 30 days (anything flagged as breaking its Usage Policy: up to 2 years).'
   if (kind === 'custom') return 'How long it’s kept depends on this endpoint (see its terms).'
   return 'How long it’s kept depends on this provider.'
 }

@@ -9,6 +9,7 @@
 // have at most 16 nullable fields in all, and the app's have more. The app
 // checks every argument itself, as for Gemini and custom endpoints.
 
+import { createHash } from 'node:crypto'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
 import { fileText, loadFile } from '../context-files'
@@ -19,14 +20,15 @@ import {
   type ChatContext,
   type ChatOutcome,
   type ChatRequest,
+  type ChatState,
   type ContextImage,
   type ContextItem,
   type ToolDef
 } from '../types'
-import { chatRow } from './capabilities'
+import { ANTHROPIC_ID, chatRow } from './capabilities'
 import type { AnthropicClient } from './client'
 import { anthropicError, bodyError } from './errors'
-import { chatUsage, type AnthropicUsage } from './prices'
+import { chatUsage, inputTotal, type AnthropicUsage } from './prices'
 
 export type Json = Record<string, unknown>
 
@@ -37,6 +39,65 @@ const textBlock = (text: string): Json => ({ type: 'text', text })
 
 const b64 = (bytes: Uint8Array): string =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+
+// ─── A reply's own tool steps (its hidden thinking) ─────────────────────
+//
+// Between a reply's tool steps Claude's blocks go back exactly as they came,
+// its thinking included, so it goes on with the reasoning that led to the
+// call. A thinking block holds only in the conversation it was made in: once
+// the instructions, the tools or an earlier message changed, sending it back
+// is a 400 on some models
+// (https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks,
+// checked 2026-12-22). One rule: what was sent before is hashed, and when the
+// next step doesn't start with exactly that (you cancelled a file card, so a
+// tool is gone, say), all of the reply's thinking is left out, for good
+// ("leave out … all of them"). Never kept past the reply.
+
+interface StepNote {
+  /** The hash of the last request's instructions, tools and messages. */
+  prefix: string
+  /** How many messages it had. */
+  sent: number
+  /** Claude's blocks in each step of this reply so far, as they're sent back. */
+  rounds: Json[][]
+  /** What the last step's input and output came to (absent: not reported). */
+  tokens?: number
+}
+
+const isThinking = (b: Json): boolean => b.type === 'thinking' || b.type === 'redacted_thinking'
+const noThinking = (rounds: Json[][]): Json[][] =>
+  rounds.map((r) => r.filter((b) => !isThinking(b)))
+
+function hashOf(body: Json, messages: Json[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify([body.system ?? null, body.tools ?? null, messages]))
+    .digest('hex')
+}
+
+/** The items of the reply under way that Claude wrote (one per step). */
+function ownSteps(items: ContextItem[]): ContextItem[] {
+  const asked = items.findLastIndex((i) => i.role === 'user')
+  return items.slice(asked + 1).filter((i) => i.role === 'assistant')
+}
+
+/** The note, when it's for exactly this reply so far (and this model). */
+function noteOf(req: ChatRequest): StepNote | undefined {
+  const s = req.state
+  if (!s || s.provider !== ANTHROPIC_ID || s.model !== req.model) return undefined
+  const d = s.data as unknown as StepNote
+  const same = req.context[s.count - 1]?.key === s.lastKey
+  return same && ownSteps(req.context).length === d.rounds.length ? d : undefined
+}
+
+/**
+ * What a reply's next step has beyond the app's copy (1.12.1's rule): the
+ * whole step before as Claude counted it, its hidden thinking included, which
+ * is billed as input again. The items after it are counted by the app.
+ */
+export function carried(req: ChatRequest): { tokens: number; from: number } | undefined {
+  const tokens = noteOf(req)?.tokens
+  return tokens === undefined ? undefined : { tokens, from: req.state!.count + 1 }
+}
 
 // ─── The app's copy of the conversation → messages ──────────────────────
 
@@ -52,7 +113,7 @@ function pixelSet(items: ContextItem[]): Set<ContextImage> {
 }
 
 /** The conversation as Claude messages (roles alternate: neighbours of one role are one message). */
-export async function toMessages(req: ChatRequest): Promise<Json[]> {
+export async function toMessages(req: ChatRequest, rounds?: Json[][]): Promise<Json[]> {
   const pixels = req.textOnly ? new Set<ContextImage>() : pixelSet(req.context)
   const shown = async (img: ContextImage, who: 'you' | 'the user'): Promise<Json[]> => {
     if (!pixels.has(img)) return [textBlock(imageLine(img, who))]
@@ -71,6 +132,8 @@ export async function toMessages(req: ChatRequest): Promise<Json[]> {
   }
   // With no tools offered (you cancelled the last ones), calls and results go as text.
   const native = req.tools.length > 0
+  /** This reply's own steps, as Claude sent them. */
+  const own = new Map(native && rounds ? ownSteps(req.context).map((it, i) => [it, rounds[i]]) : [])
   for (const it of req.context) {
     if (it.role === 'user') {
       const content: Json[] = []
@@ -92,6 +155,8 @@ export async function toMessages(req: ChatRequest): Promise<Json[]> {
       // The API refuses empty text.
       if (it.text.trim()) content.push(textBlock(it.text))
       add('user', content.length ? content : [textBlock('[No text]')])
+    } else if (it.role === 'assistant' && own.has(it)) {
+      add('assistant', [...own.get(it)!])
     } else if (it.role === 'assistant') {
       const content: Json[] = it.text.trim() ? [textBlock(it.text)] : []
       for (const c of it.toolCalls)
@@ -125,8 +190,18 @@ function toolsOf(tools: ToolDef[]): Json[] {
   }))
 }
 
-/** The request as it's sent. */
-export async function buildBody(req: ChatRequest): Promise<Json> {
+/** The request as it's sent, and Claude's blocks in it (each step of the reply so far). */
+export async function buildRequest(req: ChatRequest): Promise<{ body: Json; rounds: Json[][] }> {
+  const note = noteOf(req)
+  const body = await buildBody(req, note?.rounds)
+  if (!note) return { body, rounds: [] }
+  const before = (body.messages as Json[]).slice(0, note.sent)
+  if (hashOf(body, before) === note.prefix) return { body, rounds: note.rounds }
+  const rounds = noThinking(note.rounds)
+  return { body: { ...body, messages: await toMessages(req, rounds) }, rounds }
+}
+
+async function buildBody(req: ChatRequest, rounds?: Json[][]): Promise<Json> {
   const r = chatRow(req.model)
   const most = r?.maxOutput ?? req.maxOutputTokens ?? 4_096
   const effort =
@@ -144,7 +219,7 @@ export async function buildBody(req: ChatRequest): Promise<Json> {
     // Never left to the workspace's default: US-only inference costs 1.1 times
     // the listed price. Models before Claude 4.6 don't take it (standard price).
     ...(r && !r.geo ? {} : { inference_geo: 'global' }),
-    messages: await toMessages(req)
+    messages: await toMessages(req, rounds)
   }
 }
 
@@ -289,7 +364,7 @@ export async function runChat(
   ctx: ChatContext
 ): Promise<ChatOutcome> {
   noteImagesNotSent(req, (e) => ctx.emit(e))
-  const body = await buildBody(req)
+  const { body, rounds } = await buildRequest(req)
   const r = await streamReply(client, body, ctx)
   const defs = new Map(req.tools.map((t) => [t.name, t.parameters]))
   // Its tools run only when it stopped to call them: after any other stop the
@@ -316,11 +391,31 @@ export async function runChat(
       text: 'Anthropic didn’t report what this reply used, so what was held for it is counted.'
     })
   const reason = endedEarly(r.stop)
+  // For this reply's next step only (never kept for the next message). With no
+  // usage its thinking can't be counted, so it isn't sent back.
+  const mine = r.blocks
+    .filter((b) => b.type !== 'text' || String(b.text ?? '').trim())
+    .map((b) => (b.type === 'tool_use' ? { ...b, input: b.input ?? {} } : b))
+  const note: StepNote = {
+    prefix: hashOf(body, body.messages as Json[]),
+    sent: (body.messages as Json[]).length,
+    rounds: r.whole ? [...rounds, mine] : noThinking([...rounds, mine]),
+    ...(r.whole ? { tokens: inputTotal(r.usage) + (r.usage.output_tokens ?? 0) } : {})
+  }
+  const state: ChatState = {
+    provider: ANTHROPIC_ID,
+    model: req.model,
+    lastKey: req.context.at(-1)?.key ?? '',
+    count: req.context.length,
+    at: Date.now(),
+    data: { ...note }
+  }
   return {
     status: reason ? 'incomplete' : 'completed',
     ...(reason ? { reason } : {}),
     toolCalls,
     usage: lines,
-    ...(r.whole ? {} : { usageMissing: true })
+    ...(r.whole ? {} : { usageMissing: true }),
+    ...(toolCalls.length ? { state } : {})
   }
 }

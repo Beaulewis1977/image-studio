@@ -12,7 +12,7 @@ import type { PriceTable } from '@shared/pricing'
 import type { ChatContext, ChatOutcome, ChatRequest, Provider } from '../types'
 import { ANTHROPIC_ID, mappedIds, modelInfo } from './capabilities'
 import type { AnthropicClient } from './client'
-import { runChat } from './messages'
+import { carried, runChat } from './messages'
 import { anthropicPrices, boundChat, chatHint, CHARS_PER_TOKEN, estimateChat } from './prices'
 
 export interface AnthropicProviderDeps {
@@ -78,6 +78,7 @@ export class AnthropicProvider implements Provider {
 
   readonly chat = {
     run: (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> =>
-      runChat(this.d.client(), req, ctx)
+      runChat(this.d.client(), req, ctx),
+    carried
   }
 }
