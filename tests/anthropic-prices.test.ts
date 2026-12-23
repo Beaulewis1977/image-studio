@@ -2,7 +2,7 @@
 // step for long prompts, and estimates and bounds that never count low.
 
 import { describe, expect, it } from 'vitest'
-import { costOf } from '../src/shared/pricing'
+import { applyOverrides, boundLines, costOf, type PriceOverride } from '../src/shared/pricing'
 import type { UsageLine } from '../src/shared/providers/types'
 import { CHAT_ROWS } from '../src/main/providers/anthropic/capabilities'
 import {
@@ -14,6 +14,7 @@ import {
   newModelPrices,
   type AnthropicUsage
 } from '../src/main/providers/anthropic/prices'
+import { boundChat as openaiBound, openaiPrices } from '../src/main/providers/openai/prices'
 
 const tables = { anthropic: anthropicPrices() }
 const usd = (lines: UsageLine[] | null): number => {
@@ -114,5 +115,56 @@ describe('estimates and bounds never count low', () => {
     expect(boundChat('claude-nova-6', { bytes: 10, items: 1, images: [] })).not.toBeNull()
     expect(boundChat('claude-nova-6', { bytes: 100_001, items: 1, images: [] })).toBeNull()
     expect(boundChat('claude-nova-6', { bytes: 10, items: 1, images: [], pdfs: 1 })).toBeNull()
+  })
+})
+
+describe('a bound covers its bill whatever prices you set (review 1, 2)', () => {
+  // The dearest and the cheapest order of a model's rates, turned round.
+  const M = 1e6
+  const OVERRIDES: Record<string, PriceOverride[]> = {
+    none: [],
+    'normal output over the long one': [{ model: HAIKU, unit: 'output_token', usd: 5 }],
+    'normal write over the long one': [{ model: HAIKU, unit: 'cache_write_token', usd: 4 }],
+    'plain input over the write': [
+      { model: HAIKU, unit: 'input_token', usd: 3 },
+      { model: HAIKU, unit: 'input_token', usd: 6, long: true }
+    ],
+    'cache reads over everything': [{ model: HAIKU, unit: 'cached_input_token', usd: 9 }]
+  }
+
+  it.each(Object.keys(OVERRIDES))('%s', (name) => {
+    const t = { anthropic: applyOverrides(tables.anthropic, OVERRIDES[name]) }
+    for (const bytes of [10_000, 90_000, 120_000, 400_000]) {
+      const lines = boundChat(HAIKU, { bytes, items: 1, images: [] })!
+      const bound = costOf(boundLines(lines), t)
+      const of = (out: boolean): number =>
+        bound.lines
+          .filter((l) => (l.unit === 'output_token') === out)
+          .reduce((s, l) => s + l.usd!, 0)
+      for (const tokens of [bytes / 4, bytes / 2, bytes])
+        for (const u of [
+          { input_tokens: tokens },
+          { cache_creation_input_tokens: tokens },
+          { cache_read_input_tokens: tokens }
+        ]) {
+          const bill = costOf(chatUsage(HAIKU, { ...u, output_tokens: 45_000 }), t)
+          expect(of(false) + of(true) * 45_000).toBeGreaterThanOrEqual(bill.usd - 1e-12)
+        }
+    }
+  })
+
+  it('OpenAI’s long prompts too', () => {
+    const model = 'gpt-6.2-sol'
+    const t = {
+      openai: applyOverrides(openaiPrices(), [{ model, unit: 'output_token', usd: 40 }])
+    }
+    const lines = openaiBound(model, { bytes: 300_000, items: 1, images: [] })!
+    const bound = costOf(boundLines(lines), t)
+    expect(bound.lines.find((l) => l.unit === 'output_token')!.usd).toBeCloseTo(40 / M, 12)
+  })
+
+  it('a short prompt is never held at the long price', () => {
+    const lines = boundChat(HAIKU, { bytes: 1_000, items: 1, images: [] })!
+    expect(costOf(boundLines(lines), tables)).toMatchObject({ usd: costOf(lines, tables).usd })
   })
 })

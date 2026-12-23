@@ -90,6 +90,7 @@ import { STARTER_PRESETS } from '@shared/starter-presets'
 import { clipLabel, coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
+  boundLines,
   byProvider as costByProvider,
   costOf,
   familyOf,
@@ -1272,7 +1273,7 @@ export class ChatService {
     const p = this.d.registry.get(ref.provider)
     const lines = p?.estimate.videoBound?.(ref.model, options, promptBytes, inputs)
     if (!lines) return estimate
-    const bound = costOf(lines, this.d.registry.prices(), true)
+    const bound = costOf(boundLines(lines), this.d.registry.prices(), true)
     return bound.usd >= estimate.usd ? bound : estimate
   }
 
@@ -1480,7 +1481,7 @@ export class ChatService {
     const out = bound?.find((l) => l.unit === 'output_token')
     if (!bound || !reply || !out) return { lines: null, atMost: true }
     return {
-      lines: [...bound.filter((l) => l !== out), { ...out, quantity: reply }],
+      lines: boundLines([...bound.filter((l) => l !== out), { ...out, quantity: reply }]),
       atMost: true
     }
   }
@@ -2761,7 +2762,9 @@ export class ChatService {
     // A provider with no bounds at all: its estimate. One that can't bound this model: unknown (blocked).
     if (!bound) return estimate
     const lines = bound(ref.model, opts, promptBytes, inputs)
-    return lines ? costOf(lines, this.d.registry.prices(), true) : { ...estimate, unknown: true }
+    return lines
+      ? costOf(boundLines(lines), this.d.registry.prices(), true)
+      : { ...estimate, unknown: true }
   }
 
   /**
@@ -2782,7 +2785,7 @@ export class ChatService {
       // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
       // so the daily cap stops it.
       return lines
-        ? costOf(lines, this.d.registry.prices(), true)
+        ? costOf(boundLines(lines), this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
     }
     const whole = sized(req)

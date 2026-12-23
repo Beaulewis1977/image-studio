@@ -173,6 +173,29 @@ describe('one OK, one request', () => {
 })
 
 describe('the gate', () => {
+  it('the daily cap holds a long prompt at the dearest price you set (review 1, 2)', async () => {
+    await start('cap-overrides', limits({ dailyCap: { enabled: true, usd: 0.2 }, askAboveUsd: 9 }))
+    // Haiku 5.5's normal output raised over its long-prompt one ($2.50).
+    h!.registry.setPriceOverrides((id) =>
+      id === 'anthropic' ? [{ model: CLAUDE_HAIKU.model, unit: 'output_token', usd: 5 }] : undefined
+    )
+    const { a } = await send('€'.repeat(40_000), { mode: 'general', chatModel: CLAUDE_HAIKU })
+    expect(a.status).toBe('done')
+    const most = Number(posts()[0].max_tokens)
+    // Its real input is under the 100,000 step, where output costs $5.
+    const { input_tokens, cache_creation_input_tokens } = h!.anthropic.billed[0]
+    const bill = costOf(
+      chatUsage(CLAUDE_HAIKU.model, {
+        input_tokens,
+        cache_creation_input_tokens,
+        output_tokens: most
+      }),
+      h!.registry.prices()
+    )
+    expect(input_tokens + cache_creation_input_tokens).toBeLessThan(100_000)
+    expect(bill.usd).toBeLessThanOrEqual(0.2)
+  })
+
   it('a limit changed after the gate: the final check sends nothing', async () => {
     await start('final')
     const held = h!.holdKey('anthropic')

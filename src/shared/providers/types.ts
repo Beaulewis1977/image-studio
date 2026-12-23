@@ -417,6 +417,8 @@ export interface UsageLine {
   contextTokens?: number
   /** The provider didn't report this: the app estimated it (shown as "estimate"). */
   estimated?: boolean
+  /** A bound's line (boundLines in pricing.ts): priced at the most these tokens can cost. */
+  atMost?: boolean
 }
 
 /** A usage line with its price: usd is null when the price isn't known. */

@@ -46,8 +46,50 @@ export function findPrice(
   )
 }
 
+/**
+ * How the same input tokens may be billed instead of at the unit a bound
+ * counts them as: not cached, read from the cache or written to it (never the
+ * long cache write: the app never asks for that one).
+ */
+const SAME_TOKENS: PriceUnit[][] = [
+  ['input_token', 'cached_input_token', 'cache_write_token'],
+  ['image_input_token', 'cached_image_input_token'],
+  ['image_text_input_token', 'cached_image_text_input_token']
+]
+
+/**
+ * A bound's lines (what a hard stop holds): each is priced at the highest
+ * rate its tokens can be billed at (1.13.0). Your own prices may turn the
+ * usual order round (a long prompt's price below the normal one, a cache
+ * write below plain input), so no one rate is taken to be the dearest.
+ */
+export function boundLines(lines: UsageLine[]): UsageLine[] {
+  return lines.map((l) => ({ ...l, atMost: true }))
+}
+
+/**
+ * The most a bound's line can cost: over every way its tokens can be billed,
+ * and the normal price too when its long-prompt one applies (a bound counts
+ * more tokens than are billed, so the request may be under that step). A
+ * bound at or under the step never reaches the long price.
+ */
+function mostUsd(line: UsageLine, table: PriceTable | undefined): number | null {
+  const { atMost: _, ...own } = line
+  const usd = priceUsd(own, table)
+  if (usd === null) return null
+  const units = SAME_TOKENS.find((g) => g.includes(line.unit)) ?? [line.unit]
+  return Math.max(
+    usd,
+    ...units.flatMap((unit) => [
+      priceUsd({ ...own, unit }, table) ?? 0,
+      priceUsd({ ...own, unit, contextTokens: 0 }, table) ?? 0
+    ])
+  )
+}
+
 /** The price of one usage line in USD, or null when the table doesn't have it. */
 export function priceUsd(line: UsageLine, table: PriceTable | undefined): number | null {
+  if (line.atMost) return mostUsd(line, table)
   if (!Number.isFinite(line.quantity) || line.quantity < 0) return null
   if (line.quantity === 0) return 0
   const e = findPrice(table, line.model.model, line.unit)
