@@ -4102,9 +4102,16 @@ export class ChatService {
         rt,
         asstId,
         job.id,
-        // No usage reported: exactly what was held for it (never less).
+        // No usage reported: exactly what was held for it (never less), and
+        // still unknown when its price is.
         outcome.usageMissing
-          ? heldAs(job.hold ?? roundHold, 'chat', send.chatModel.provider, send.chatModel.model)
+          ? heldAs(
+              job.hold ?? roundHold,
+              'chat',
+              send.chatModel.provider,
+              send.chatModel.model,
+              estimate.unknown
+            )
           : costOf(outcome.usage, this.d.registry.prices()),
         {
           final: last,

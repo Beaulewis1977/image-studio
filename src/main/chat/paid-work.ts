@@ -441,26 +441,33 @@ export function heldCost(job: Pick<JobRecord, 'hold' | 'op' | 'provider' | 'mode
   return heldAs(usd, job.op, job.provider, job.model)
 }
 
-/** `usd` (what was held) as a cost of its own, marked as an estimate. */
+/**
+ * `usd` (what was held) as a cost of its own, marked as an estimate.
+ * `unpriced`: its price wasn't known when it was held (a new model, or a
+ * custom endpoint's blank price), so the hold isn't all of it: the cost stays
+ * unknown, never a known $0 (1.13.0).
+ */
 export function heldAs(
   usd: number,
   category: Cost['lines'][number]['category'],
   provider: string,
-  model: string
+  model: string,
+  unpriced = false
 ): Cost {
+  const line = {
+    category,
+    model: { provider, model },
+    unit: 'output_token' as const,
+    quantity: 0,
+    estimated: true
+  }
   return {
     lines: [
-      {
-        category,
-        model: { provider, model },
-        unit: 'output_token',
-        quantity: 0,
-        estimated: true,
-        usd
-      }
+      ...(usd > 0 || !unpriced ? [{ ...line, usd }] : []),
+      ...(unpriced ? [{ ...line, usd: null }] : [])
     ],
     usd,
-    unknown: false,
+    unknown: unpriced,
     estimated: true
   }
 }

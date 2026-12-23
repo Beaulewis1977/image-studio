@@ -78,6 +78,24 @@ describe('a new Claude model', () => {
     expect(est.confirm?.reason).toBe('daily-cap')
   })
 
+  it('no prices and no usage reported: its cost stays unknown, never $0 (review 1, 5)', async () => {
+    await start('new-nousage')
+    h!.anthropic.setScenario('nousage')
+    const s = h!.chat.createSession()
+    await h!.chat.send(s.id, h!.draft('Hi', { mode: 'general', chatModel: NOVA }))
+    const waiting = async () => (await h!.messages(s.id)).find((m) => m.confirm?.card)
+    await until('its card', async () => !!(await waiting()), harnessChanged(h!))
+    await h!.ok(s.id, (await waiting())!.id)
+    const a = reply(await h!.idle(s.id))!
+    expect(a.status).toBe('done')
+    expect(chats()).toHaveLength(1)
+    expect(a.cost!.unknown).toBe(true)
+    expect(a.cost!.lines.map((l) => l.usd)).toEqual([null])
+    // The Billing page counts it as a request with no price set.
+    expect(h!.spend.unpricedIn({ start: 0, end: Date.now() + 60_000 })).toEqual({ anthropic: 1 })
+    expect(h!.db.sessions.get(s.id)!.costUnknown).toBe(true)
+  })
+
   it('with your prices it’s used like the others, with no effort, and counted at them', async () => {
     const mine = { inputUsd: 3, outputUsd: 15, tools: true, vision: true, maxOutput: 8_000 }
     await start('priced', { models: { added: { 'anthropic:claude-nova-6': mine }, hidden: [] } })
