@@ -144,13 +144,18 @@ export function checkUserBase(url: string): string {
  * provider's host, whatever the port (use that provider: its key and checks
  * are its own). In
  * fixtures mode and tests (`fake`): the local fake servers only. `saved`: an
- * endpoint you already have on the Claude API's host (added before 1.13.0,
- * when it wasn't a built-in provider) keeps working; a new one is refused.
+ * endpoint you already have is checked exactly as before 1.13.0 (one on the
+ * Claude API's host, or on a built-in host with a port or a dot at its end,
+ * keeps working, with its keys); a new one there is refused.
  */
 export function checkEndpointBase(url: string, fake = false, saved = false): string {
   const clean = checkUserBase(url)
-  const host = hostOf(clean)
-  if (REAL_ORIGINS.some((o) => hostOf(o) === host) && !(saved && host === hostOf(ANTHROPIC_ORIGIN)))
+  const origin = new URL(clean).origin
+  if (
+    saved
+      ? REAL_ORIGINS.includes(origin) && origin !== ANTHROPIC_ORIGIN
+      : REAL_ORIGINS.some((o) => hostOf(o) === hostOf(clean))
+  )
     throw new Error('That’s a built-in provider: use it in its own part of Settings.')
   if (fake && !isLoopbackOrigin(clean))
     throw new Error('Fixtures mode and tests only talk to the local fake servers.')

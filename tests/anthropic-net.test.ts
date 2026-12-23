@@ -2,6 +2,8 @@
 // base, only /messages and /models, one request per call, the key in one
 // header only. No network: a fetcher that records what it's asked for.
 
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   ANTHROPIC_BASE,
@@ -19,9 +21,10 @@ import {
 } from '../src/main/providers/anthropic/client'
 import { classifyAnthropicError } from '../src/main/providers/anthropic/errors'
 import { ProviderError } from '../src/main/providers/types'
-import { parseEndpoints } from '../src/main/services/endpoints'
-import { keyProblem } from '../src/main/services/secrets'
+import { bindEndpointKeys, EndpointStore, parseEndpoints } from '../src/main/services/endpoints'
+import { keyProblem, SecretsService } from '../src/main/services/secrets'
 import { redactKeys } from '../src/shared/errors'
+import { makeTemp, removeTemp, testKeyBox } from './helpers'
 
 const KEY = 'sk-ant-api03-test-0123456789abcdefghij'
 
@@ -102,6 +105,43 @@ describe('the allow-list', () => {
     expect(checkEndpointBase('https://api.anthropic.com.example.org/v1')).toBe(
       'https://api.anthropic.com.example.org/v1'
     )
+  })
+
+  it('an endpoint saved before 1.13.0 loads as it did, and an upgrade never drops its key (review 2, 1)', async () => {
+    const dir = await makeTemp('saved-endpoints')
+    try {
+      const bases = [
+        'https://api.openai.com:8443/v1',
+        'https://api.openai.com./v1',
+        'https://generativelanguage.googleapis.com:8443/v1beta',
+        'https://generativelanguage.googleapis.com./v1beta',
+        ANTHROPIC_BASE,
+        'https://api.anthropic.com:8443/v1',
+        'https://api.anthropic.com./v1'
+      ]
+      const endpoints = bases.map((base, i) => ({
+        ...fixtureEndpoint(base),
+        id: `custom-0000000${i}`,
+        createdAt: 1,
+        removed: false,
+        pricesSaved: '2026-12-01'
+      }))
+      await writeFile(join(dir, 'endpoints.json'), JSON.stringify({ version: 1, endpoints }))
+      const secrets = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+      await secrets.load()
+      for (const e of endpoints) await secrets.add(e.id, 'Mine', `sk-mine-${e.id}`, e.base)
+      // The start of the app after the upgrade.
+      const store = new EndpointStore(join(dir, 'endpoints.json'), [dir])
+      await store.load()
+      await bindEndpointKeys(store, secrets)
+      expect(store.bases()).toEqual(bases)
+      for (const e of endpoints) expect(await secrets.getFor(e.id, e.base)).toBe(`sk-mine-${e.id}`)
+      // A new one there is still refused.
+      for (const base of bases)
+        await expect(store.add({ name: 'New', base })).rejects.toThrow(/built-in/)
+    } finally {
+      await removeTemp(dir)
+    }
   })
 
   it('the client opens /messages and /models only', () => {
