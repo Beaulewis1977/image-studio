@@ -2,7 +2,8 @@
 // and Trash items, the fake OpenAI server instead of the real API, and fake
 // names and paths only. Nothing here can reach a real key or api.openai.com:
 //  - the data lives in `.fixtures-data/` (never %APPDATA%\ImageStudio);
-//  - keys are only accepted in the fake form `sk-fake-…`;
+//  - keys are only accepted in the fake forms (`sk-fake-…`, `sk-ant-fake-…`,
+//    `AIza-fake-…`);
 //  - the API base must be the local fake server (checkApiBase).
 //
 // Sample data is written once, only where nothing exists yet (never
@@ -80,8 +81,10 @@ export function fixturesLayout(
 export const fixturesKeyBox: KeyBox = {
   available: () => true,
   encrypt: async (plain) => {
-    if (!plain.startsWith('sk-fake-'))
-      throw new Error('Fixtures mode only takes fake keys (sk-fake-…), never a real one.')
+    if (!/^(sk-|sk-ant-|AIza-)fake-/.test(plain))
+      throw new Error(
+        'Fixtures mode only takes fake keys (sk-fake-…, sk-ant-fake-…, AIza-fake-…), never a real one.'
+      )
     return Buffer.from(`fixtures:${[...plain].reverse().join('')}`, 'utf8')
   },
   decrypt: async (data) => {

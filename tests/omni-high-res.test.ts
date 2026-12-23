@@ -243,7 +243,7 @@ describe('a Direct clip that doesn’t start in time, in the chat', () => {
       {},
       { videoTiming: { idleMs: 10_000, startMs: 50 }, geminiStartTimer: fromHeld }
     )
-    h.geminiKey.value = h.geminiKey.value.replace(/^(sk-fake-gemini-)[a-z]+-/, '$1late-')
+    h.geminiKey.value = h.geminiKey.value.replace(/^(AIza-fake-gemini-)[a-z]+-/, '$1late-')
     h.gemini.holdVideo()
     const s = h.chat.createSession()
     const draft = directDraft('A paper boat drifting on a pond')

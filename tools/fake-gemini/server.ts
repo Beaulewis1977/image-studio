@@ -6,7 +6,7 @@
 //   - in a stateless turn after a function call, the model's thought step
 //     comes back with its signature (else 400 missing_thought_signature,
 //     as Google documents).
-// Scenarios: the key `sk-fake-gemini-<scenario>-…`, or setScenario():
+// Scenarios: the key `AIza-fake-gemini-<scenario>-…`, or setScenario():
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503) ·
 //   quietnoimage (as noimage, and the chat model calls its tool with no text
@@ -37,7 +37,7 @@ import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
-export const FAKE_GEMINI_KEY = 'sk-fake-gemini-ok-0123456789abcd'
+export const FAKE_GEMINI_KEY = 'AIza-fake-gemini-ok-0123456789abcd'
 
 /**
  * The models the fake lists: mapped ones; a chat model the map doesn't know
@@ -204,7 +204,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const key = String(req.headers['x-goog-api-key'] ?? '')
-    const fromKey = /^sk-fake-gemini-([a-z]+)-/.exec(key)?.[1]
+    const fromKey = /^AIza-fake-gemini-([a-z]+)-/.exec(key)?.[1]
     const scenario = fromKey && fromKey !== 'ok' ? fromKey : current
     calls.push({
       method: req.method ?? 'GET',

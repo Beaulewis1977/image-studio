@@ -5,8 +5,10 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { keyProblem, maskKey, SecretsService } from '../src/main/services/secrets'
-import { fixturesKeyBox } from '../src/main/fixtures'
+import { FIXTURES_ADMIN_KEY, FIXTURES_KEY, fixturesKeyBox } from '../src/main/fixtures'
 import { log, redact, setLogDir } from '../src/main/core/logger'
+import { FAKE_ANTHROPIC_KEY } from '../tools/fake-anthropic/server'
+import { FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
 import { makeTemp, removeTemp, testKeyBox } from './helpers'
 
 const KEY = 'sk-proj-Q7vR2mN8xL4kP9sT1wY6zA3bC5dE0fG'
@@ -291,7 +293,72 @@ describe('several keys per provider (Phase 9a)', () => {
   })
 })
 
+describe('a key pasted into another provider’s field (1.13.0)', () => {
+  const CLAUDE = 'sk-ant-api03-Q7vR2mN8xL4kP9sT1wY6zA3b'
+  const CLAUDE_ADMIN = 'sk-ant-admin01-Q7vR2mN8xL4kP9sT1wY6z'
+  const GOOGLE = 'AIzaSyD-fake-google-key-0123456789abcd'
+
+  it.each([
+    ['openai', CLAUDE],
+    ['openai', CLAUDE_ADMIN],
+    ['openai', GOOGLE],
+    ['anthropic', KEY],
+    ['anthropic', CLAUDE_ADMIN],
+    ['anthropic', GOOGLE],
+    ['google', KEY],
+    ['google', CLAUDE]
+  ])('%s: refused before it’s saved or used', async (provider, key) => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    // What starts the models refresh (index.ts): never told of it.
+    let changed = 0
+    s.onChange(() => changed++)
+    await expect(s.add(provider, 'Mine', key)).rejects.toThrow(/key/)
+    if (provider === 'openai') {
+      await expect(s.set('api', key)).rejects.toThrow(/key/)
+      await expect(s.set('admin', key)).rejects.toThrow(/key/)
+    }
+    await s.flush()
+    expect(changed).toBe(0)
+    expect(s.has('api', provider)).toBe(false)
+    expect(await s.get('api', provider)).toBeNull()
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('one saved by an older version is never handed out', async () => {
+    const box = testKeyBox()
+    const { keyFingerprint } = await import('../src/main/services/secrets')
+    const enc = (await box.encrypt(CLAUDE)).toString('base64')
+    const api = { enc, fp: keyFingerprint(CLAUDE), masked: maskKey(CLAUDE), addedAt: 5, v: 2 }
+    await writeFile(join(dir, 'secrets.json'), JSON.stringify({ version: 1, keys: { api } }))
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await s.load()
+    expect(await s.get('api')).toBeNull()
+    expect(await s.get('api')).toBeNull()
+  })
+
+  it('your own endpoint on Claude’s API still takes its Claude key', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    const base = 'https://api.anthropic.com/v1'
+    await s.add('custom-abc', 'Key 1', CLAUDE, base)
+    expect(await s.getFor('custom-abc', base)).toBe(CLAUDE)
+  })
+})
+
 describe('fixtures mode keys', () => {
+  it('every fake key fixtures mode saves is taken in its own field', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], fixturesKeyBox)
+    await s.load()
+    await s.set('api', FIXTURES_KEY)
+    await s.set('admin', FIXTURES_ADMIN_KEY)
+    await s.add('google', 'Personal', FAKE_GEMINI_KEY)
+    await s.add('anthropic', 'Image Studio', FAKE_ANTHROPIC_KEY)
+    expect(await s.get('api')).toBe(FIXTURES_KEY)
+    expect(await s.get('api', 'google')).toBe(FAKE_GEMINI_KEY)
+    expect(await s.get('api', 'anthropic')).toBe(FAKE_ANTHROPIC_KEY)
+  })
+
   it('only fake keys are accepted (a real key is never stored without real encryption)', async () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], fixturesKeyBox)
     await s.load()

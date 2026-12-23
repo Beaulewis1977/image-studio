@@ -398,6 +398,11 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     await secrets.set('api', FIXTURES_KEY)
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('admin'))
     await secrets.set('admin', FIXTURES_ADMIN_KEY)
+  // The fixtures folder is kept between runs: a fake Gemini key in its form from
+  // before 1.13.0 (“sk-fake-…”) isn't one any more, so it's replaced.
+  const oldGemini = layout && secrets.status().providers[GEMINI_ID]?.active
+  if (oldGemini && !(await secrets.get('api', GEMINI_ID)))
+    await secrets.delete(GEMINI_ID, oldGemini)
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api', GEMINI_ID))
     await secrets.add(GEMINI_ID, 'Personal', FAKE_GEMINI_KEY)
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api', ANTHROPIC_ID))
