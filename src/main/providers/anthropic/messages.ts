@@ -273,6 +273,11 @@ async function buildBody(
     // Required by the API: the model's own limit, or what the daily cap leaves.
     max_tokens: Math.max(1, Math.min(req.maxOutputTokens ?? most, most)),
     stream: true,
+    // Prompt caching on every request (approved 2026-12-22): Anthropic keeps
+    // the prompt for 5 minutes, so a reply's next step or a quick follow-up
+    // reads it at a fraction of the price; writing it costs 1.25 times the
+    // input price. Counted as reported; estimates never assume a hit.
+    cache_control: { type: 'ephemeral' },
     ...(req.instructions.trim() ? { system: req.instructions } : {}),
     ...(req.tools.length ? { tools: toolsOf(req.tools) } : {}),
     // A painted edit asks for the edit tool by name. Models that refuse that

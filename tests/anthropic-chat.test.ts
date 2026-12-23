@@ -263,3 +263,31 @@ describe('how a reply can end', () => {
     expect(JSON.stringify(a)).not.toContain('0123456789abcdef')
   })
 })
+
+describe('prompt caching', () => {
+  it('a tool step and a follow-up read what was sent before; each part costs its own price', async () => {
+    await start('cache')
+    const { sid, a } = await send('Draw a fox', { imageModel: GEMINI_IMAGE })
+    expect(posts().every((b) => (b.cache_control as Json | undefined)?.type === 'ephemeral')).toBe(
+      true
+    )
+    const [one, two] = h!.anthropic.billed
+    expect(one.cache_read_input_tokens).toBe(0)
+    expect(two.cache_read_input_tokens).toBe(one.cache_creation_input_tokens)
+    expect(two.cache_creation_input_tokens).toBeGreaterThan(0)
+    expect(chatUsd(a)).toBeCloseTo(billedUsd('claude-sonnet-5-6'), 12)
+    const units = new Set(a.cost!.lines.map((l) => l.unit))
+    expect([...units]).toEqual(expect.arrayContaining(['cached_input_token', 'cache_write_token']))
+    await send('Thanks', { mode: 'general' }, sid)
+    expect(h!.anthropic.billed).toHaveLength(3)
+  })
+
+  it('the estimate never assumes a cache hit', async () => {
+    await start('cache-est')
+    const { sid } = await send('Hello', { mode: 'general' })
+    const est = await h!.chat.estimate(sid, claude('Hello again', { mode: 'general' }))
+    const units = est.cost.lines.map((l) => l.unit)
+    expect(units).toContain('cache_write_token')
+    expect(units).not.toContain('cached_input_token')
+  })
+})
