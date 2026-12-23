@@ -21,6 +21,7 @@ import {
   type StreamResult
 } from '../../net/http'
 import { ProviderError } from '../types'
+import { REQUEST_LIMIT_BYTES } from './capabilities'
 import { anthropicTransport, classifyAnthropicError } from './errors'
 
 /** The `anthropic-version` header (https://platform.claude.com/docs/en/api/versioning). */
@@ -158,6 +159,8 @@ export class AnthropicClient {
     const { url, headers } = await this.prepare('/messages', 'text/event-stream')
     headers['Content-Type'] = 'application/json'
     const text = JSON.stringify(body)
+    if (Buffer.byteLength(text) > REQUEST_LIMIT_BYTES)
+      throw new ProviderError(classifyAnthropicError(413, null), 'no')
     // Stopped while its key was read: nothing has left the PC (not charged).
     if (o.signal?.aborted) throw new ProviderError(anthropicTransport('cancelled'), 'no')
     // Nothing is awaited from here to the POST.

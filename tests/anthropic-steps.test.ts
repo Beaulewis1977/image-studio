@@ -192,3 +192,63 @@ describe('what the next step is counted as', () => {
     expect(thinkingIn(sent(1))).toBe(0)
   })
 })
+
+describe('Claude’s image limits, before anything is sent', () => {
+  /** A PNG header of this size, padded to `bytes`. */
+  const png = (w: number, hgt: number, bytes = 100): Uint8Array => {
+    const b = Buffer.alloc(Math.max(33, bytes))
+    Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(b)
+    b.writeUInt32BE(w, 16)
+    b.writeUInt32BE(hgt, 20)
+    b.set([8, 6, 0, 0, 0], 24)
+    return b
+  }
+  const big = (n: number, w: number, hgt: number, bytes?: number): ContextImage =>
+    image(n, { load: async () => png(w, hgt, bytes) })
+  const old = (images: ContextImage[]): ContextItem => ({
+    key: 'o',
+    role: 'user',
+    text: 'Old',
+    images
+  })
+  const pictures = (body: Json): number =>
+    (JSON.stringify(body).match(/"type":"image"/g) ?? []).length
+
+  it.each([
+    ['10 MB', big(1, 100, 100, 7_600_000)],
+    ['8,000 pixels', big(1, 8_001, 100)],
+    ['its type', image(1, { mime: 'image/avif' })]
+  ])('an earlier picture over %s goes as its text line', async (_, img) => {
+    const notes: string[] = []
+    const c = {
+      ...ctx(),
+      emit: (e: { type: string; text?: string }) => void (e.text && notes.push(e.text))
+    }
+    await provider.chat.run(
+      first([old([img, big(2, 8_000, 100)]), { ...asked(), text: 'Hi' }] as ContextItem[]),
+      c as ChatContext
+    )
+    expect(pictures(sent(0))).toBe(1)
+    expect(JSON.stringify(sent(0))).toContain('[Image img_1]')
+    expect(notes.join(' ')).toMatch(/over Claude’s limits/)
+  })
+
+  it('one you attached to this message: nothing is sent, not charged', async () => {
+    const err = await run(first([asked([big(1, 100, 100, 7_600_000)])])).catch((e: unknown) => e)
+    expect(err).toMatchObject({
+      charged: 'no',
+      info: { title: 'An image is too large for Claude' }
+    })
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it('more than 20 pictures: 3,000 pixels a side at most', async () => {
+    const small = Array.from({ length: 20 }, (_, i) => big(i + 10, 100, 100))
+    await run(first([old([big(1, 3_001, 100)]), { ...asked(small), text: 'Hi' } as ContextItem]))
+    // Only the chat's newest three go besides the message's own: the old one isn't among them.
+    expect(pictures(sent(0))).toBe(20)
+    const err = await run(first([asked([...small, big(1, 3_001, 100)])])).catch((e: unknown) => e)
+    expect(err).toMatchObject({ charged: 'no' })
+    expect(fake.calls).toHaveLength(1)
+  })
+})

@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import type { UsageLine } from '@shared/providers/types'
+import { inspectImage } from '../../edits/inspect'
 import { parseSse } from '../../net/sse'
 import { fileText, loadFile } from '../context-files'
 import { imageLine, noteImagesNotSent, pixelsToSend } from '../context-images'
@@ -25,7 +26,7 @@ import {
   type ContextItem,
   type ToolDef
 } from '../types'
-import { ANTHROPIC_ID, chatRow } from './capabilities'
+import { ANTHROPIC_ID, chatRow, IMAGE_LIMITS } from './capabilities'
 import type { AnthropicClient } from './client'
 import { anthropicError, bodyError } from './errors'
 import { chatUsage, inputTotal, type AnthropicUsage } from './prices'
@@ -112,14 +113,63 @@ function pixelSet(items: ContextItem[]): Set<ContextImage> {
   return new Set([...head].filter((img) => allowed.has(img)))
 }
 
+/**
+ * The pictures that go, read once, as Claude takes them. One over its limits
+ * goes as its text line (approved 2026-12-22; `left` says so on the reply);
+ * one you attached to the message being answered stops the request before
+ * it's sent, so you can attach a smaller copy.
+ */
+async function picturesOf(
+  req: ChatRequest
+): Promise<{ data: Map<ContextImage, string>; left: boolean }> {
+  const data = new Map<ContextImage, string>()
+  const sides = new Map<ContextImage, number>()
+  const mine = new Set(req.context.findLast((i) => i.role === 'user')?.images ?? [])
+  let left = false
+  const leave = (img: ContextImage, why: string): void => {
+    if (mine.has(img))
+      throw new ProviderError(
+        {
+          kind: 'bad_request',
+          title: 'An image is too large for Claude',
+          message: `Image ${img.handle} is ${why}. Attach a smaller copy, or pick another chat model (or Direct mode).`,
+          retryable: false
+        },
+        'no'
+      )
+    data.delete(img)
+    left = true
+  }
+  if (!req.textOnly)
+    for (const img of pixelSet(req.context)) {
+      const bytes = await img.load()
+      const { width = 0, height = 0 } = inspectImage(bytes)
+      const text = b64(bytes)
+      sides.set(img, Math.max(width, height))
+      if (!IMAGE_LIMITS.types.includes(img.mime)) leave(img, 'a type Claude doesn’t take')
+      else if (text.length > IMAGE_LIMITS.base64) leave(img, 'over Claude’s 10 MB limit')
+      else if (sides.get(img)! > IMAGE_LIMITS.side) leave(img, 'over 8,000 pixels a side')
+      else data.set(img, text)
+    }
+  if (data.size > IMAGE_LIMITS.many)
+    for (const img of [...data.keys()])
+      if (sides.get(img)! > IMAGE_LIMITS.manySide)
+        leave(img, 'over 3,000 pixels a side, Claude’s limit with more than 20 images')
+  return { data, left }
+}
+
 /** The conversation as Claude messages (roles alternate: neighbours of one role are one message). */
-export async function toMessages(req: ChatRequest, rounds?: Json[][]): Promise<Json[]> {
-  const pixels = req.textOnly ? new Set<ContextImage>() : pixelSet(req.context)
-  const shown = async (img: ContextImage, who: 'you' | 'the user'): Promise<Json[]> => {
-    if (!pixels.has(img)) return [textBlock(imageLine(img, who))]
+export async function toMessages(
+  req: ChatRequest,
+  pictures: Map<ContextImage, string>,
+  rounds?: Json[][]
+): Promise<Json[]> {
+  const shown = (img: ContextImage, who: 'you' | 'the user'): Json[] => {
+    const data = pictures.get(img)
+    if (data === undefined) return [textBlock(imageLine(img, who))]
     const part: Json = {
       type: 'image',
-      source: { type: 'base64', media_type: img.mime, data: b64(await img.load()) }
+      source: { type: 'base64', media_type: img.mime, data }
     }
     return img.facts || who === 'you' ? [textBlock(imageLine(img, who)), part] : [part]
   }
@@ -151,7 +201,7 @@ export async function toMessages(req: ChatRequest, rounds?: Json[][]): Promise<J
                 }
               }
         )
-      for (const img of it.images) content.push(...(await shown(img, 'the user')))
+      for (const img of it.images) content.push(...shown(img, 'the user'))
       // The API refuses empty text.
       if (it.text.trim()) content.push(textBlock(it.text))
       add('user', content.length ? content : [textBlock('[No text]')])
@@ -167,10 +217,10 @@ export async function toMessages(req: ChatRequest, rounds?: Json[][]): Promise<J
         )
       add('assistant', content)
       // Images it made: shown again as the user's.
-      for (const img of it.images) add('user', await shown(img, 'you'))
+      for (const img of it.images) add('user', shown(img, 'you'))
     } else {
       const parts: Json[] = [textBlock(it.output.trim() || 'Done.')]
-      for (const img of it.images) parts.push(...(await shown(img, 'you')))
+      for (const img of it.images) parts.push(...shown(img, 'you'))
       add(
         'user',
         native
@@ -190,18 +240,28 @@ function toolsOf(tools: ToolDef[]): Json[] {
   }))
 }
 
-/** The request as it's sent, and Claude's blocks in it (each step of the reply so far). */
-export async function buildRequest(req: ChatRequest): Promise<{ body: Json; rounds: Json[][] }> {
+/**
+ * The request as it's sent, Claude's blocks in it (each step of the reply so
+ * far), and whether a picture was left out for Claude's limits.
+ */
+export async function buildRequest(
+  req: ChatRequest
+): Promise<{ body: Json; rounds: Json[][]; left: boolean }> {
+  const { data, left } = await picturesOf(req)
   const note = noteOf(req)
-  const body = await buildBody(req, note?.rounds)
-  if (!note) return { body, rounds: [] }
+  const body = await buildBody(req, data, note?.rounds)
+  if (!note) return { body, rounds: [], left }
   const before = (body.messages as Json[]).slice(0, note.sent)
-  if (hashOf(body, before) === note.prefix) return { body, rounds: note.rounds }
+  if (hashOf(body, before) === note.prefix) return { body, rounds: note.rounds, left }
   const rounds = noThinking(note.rounds)
-  return { body: { ...body, messages: await toMessages(req, rounds) }, rounds }
+  return { body: { ...body, messages: await toMessages(req, data, rounds) }, rounds, left }
 }
 
-async function buildBody(req: ChatRequest, rounds?: Json[][]): Promise<Json> {
+async function buildBody(
+  req: ChatRequest,
+  pictures: Map<ContextImage, string>,
+  rounds?: Json[][]
+): Promise<Json> {
   const r = chatRow(req.model)
   const most = r?.maxOutput ?? req.maxOutputTokens ?? 4_096
   const effort =
@@ -225,7 +285,7 @@ async function buildBody(req: ChatRequest, rounds?: Json[][]): Promise<Json> {
     // Never left to the workspace's default: US-only inference costs 1.1 times
     // the listed price. Models before Claude 4.6 don't take it (standard price).
     ...(r && !r.geo ? {} : { inference_geo: 'global' }),
-    messages: await toMessages(req, rounds)
+    messages: await toMessages(req, pictures, rounds)
   }
 }
 
@@ -364,6 +424,10 @@ function endedEarly(stop: string): string | undefined {
   return /^[a-z_]{1,40}$/.test(stop) ? stop : 'unknown'
 }
 
+/** A picture went as its text line (Claude's own limits). */
+export const PICTURE_LEFT =
+  'A picture in this chat is over Claude’s limits (10 MB, 8,000 pixels a side), so Claude got its description, not the picture. It can still be edited.'
+
 /** A painted edit Claude answered without calling the edit tool. */
 export const NO_EDIT =
   'Claude didn’t use the edit tool, so what you painted wasn’t changed. Send it again (say what to change), or use Direct mode.'
@@ -374,7 +438,8 @@ export async function runChat(
   ctx: ChatContext
 ): Promise<ChatOutcome> {
   noteImagesNotSent(req, (e) => ctx.emit(e))
-  const { body, rounds } = await buildRequest(req)
+  const { body, rounds, left } = await buildRequest(req)
+  if (left) ctx.emit({ type: 'notice', text: PICTURE_LEFT })
   const r = await streamReply(client, body, ctx)
   const defs = new Map(req.tools.map((t) => [t.name, t.parameters]))
   // Its tools run only when it stopped to call them: after any other stop the

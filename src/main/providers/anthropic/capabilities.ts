@@ -20,6 +20,22 @@ export const CAPABILITIES_SOURCES = [
   'https://platform.claude.com/docs/en/build-with-claude/vision'
 ]
 
+/**
+ * What one image may be (the vision guide's request limits): these types, at
+ * most 10 MB as base64 (read as 10,000,000 characters) and 8,000 pixels a
+ * side, or 3,000 when a request has more than 20 images.
+ */
+export const IMAGE_LIMITS = {
+  types: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'],
+  base64: 10_000_000,
+  side: 8_000,
+  many: 20,
+  manySide: 3_000
+}
+
+/** The Messages API takes requests up to 128 MB (its errors page), read as 128,000,000 bytes. */
+export const REQUEST_LIMIT_BYTES = 128_000_000
+
 export interface ChatRow {
   id: string
   label: string
