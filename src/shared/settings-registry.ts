@@ -65,6 +65,7 @@ export const SECTIONS: SectionDef[] = [
       { id: 'account-keys', title: 'OpenAI' },
       { id: 'account-models', title: 'OpenAI models' },
       { id: 'account-google', title: 'Google Gemini' },
+      { id: 'account-anthropic', title: 'Anthropic' },
       { id: 'account-custom', title: 'Custom endpoints' }
     ],
     keywords: [
@@ -356,6 +357,36 @@ export const SETTINGS: SettingDef[] = [
     ]
   },
 
+  // Providers & accounts: Anthropic (1.13.0)
+  {
+    id: 'account.anthropic-keys',
+    section: 'account',
+    sub: 'account-anthropic',
+    label: 'Anthropic API keys',
+    description:
+      'A Claude API key tied to one workspace, from the Claude Console. Saved encrypted with Windows; shown masked, never logged, only ever sent to api.anthropic.com. Never your Claude sign-in.',
+    keywords: ['anthropic', 'claude', 'console', 'key', 'workspace'],
+    never: KEYS
+  },
+  {
+    id: 'account.anthropic-models',
+    section: 'account',
+    sub: 'account-anthropic',
+    label: 'Claude models available',
+    description:
+      'Test the connection, and the Claude chat models your key can use; prices for new chat models.',
+    keywords: [
+      'claude',
+      'opus',
+      'sonnet',
+      'haiku',
+      'fable',
+      'new',
+      'price not set',
+      'models list',
+      'test connection'
+    ]
+  },
   // Providers & accounts: custom OpenAI-compatible endpoints (Phase 10a)
   {
     id: 'account.custom-endpoints',
@@ -616,6 +647,16 @@ export const SETTINGS: SettingDef[] = [
     keys: ['spending.providers.google.credit', 'spending.providers.google.costsProjectId']
   },
   {
+    id: 'billing.anthropic-credit',
+    section: 'billing',
+    label: 'Anthropic monthly API credit',
+    description:
+      'The monthly Claude API credit that comes with a Claude Max, Ultra or Team plan (claimed on claude.ai): renewal day and the balance the Claude Console shows.',
+    keywords: ['anthropic', 'claude', 'max', 'ultra', 'team', 'credit', 'balance', 'console'],
+    // Its costsProjectId is OpenAI's idea (always null here): reset with the credit.
+    keys: ['spending.providers.anthropic.credit', 'spending.providers.anthropic.costsProjectId']
+  },
+  {
     id: 'billing.budgets',
     section: 'billing',
     label: 'Monthly budgets',
@@ -626,6 +667,7 @@ export const SETTINGS: SettingDef[] = [
       'spending.overall',
       'spending.providers.openai.budget',
       'spending.providers.google.budget',
+      'spending.providers.anthropic.budget',
       'spending.video'
     ],
     // Each custom endpoint's budget too (it's in Monthly budgets on the page).
@@ -653,7 +695,11 @@ export const SETTINGS: SettingDef[] = [
     description:
       'The prices every estimate and cost uses: bundled with the app, dated, with their sources. Type a higher price of your own to use it instead (never a lower one: the budgets never count less than the bundled price). Reset goes back to the bundled one.',
     keywords: ['prices', 'price table', 'per token', 'override', 'my prices', 'rates', 'cost per'],
-    keys: ['spending.providers.openai.priceOverrides', 'spending.providers.google.priceOverrides']
+    keys: [
+      'spending.providers.openai.priceOverrides',
+      'spending.providers.google.priceOverrides',
+      'spending.providers.anthropic.priceOverrides'
+    ]
   },
   {
     id: 'billing.costs-project',
