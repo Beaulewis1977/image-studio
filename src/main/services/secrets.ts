@@ -105,6 +105,9 @@ export function keyProblem(key: string, provider: string = LEGACY_PROVIDER): str
   if (!k) return 'Paste a key.'
   if (/\s/.test(k)) return 'A key has no spaces or line breaks.'
   if (provider === 'openai' && !k.startsWith('sk-')) return 'OpenAI keys start with “sk-”.'
+  // An Admin key can't chat and manages the whole organization: never saved here.
+  if (provider === 'anthropic' && k.startsWith('sk-ant-admin'))
+    return 'That’s an Admin key: use a normal Claude API key, tied to one workspace.'
   // A custom endpoint's key (Phase 10a) may be short (a local server's own).
   const min = provider.startsWith('custom-') ? 1 : 20
   if (k.length < min || k.length > 512) return 'That doesn’t look like a whole key.'

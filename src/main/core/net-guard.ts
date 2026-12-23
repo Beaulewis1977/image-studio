@@ -1,8 +1,8 @@
 // The network allow-list (CLAUDE.md hard rule 3). The main process talks to
 // the API bases of the providers it has (https://api.openai.com/v1 and, from
-// Phase 9a, https://generativelanguage.googleapis.com/v1beta; the hosts of
-// Runway, Atlas Cloud, Foundry and the custom endpoints you add in later
-// phases) and nothing else. In fixtures mode and tests it talks
+// Phase 9a, https://generativelanguage.googleapis.com/v1beta; from 1.13.0,
+// https://api.anthropic.com/v1; and the custom endpoints you add) and nothing
+// else. In fixtures mode and tests it talks
 // to the local fake servers instead, and never to a real API.
 //
 // Enforced in four places:
@@ -34,8 +34,15 @@ export const OPENAI_BASE = `${OPENAI_ORIGIN}/v1`
 /** The Gemini API (Interactions API and the models list; checked 2026-11-24). */
 export const GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com'
 export const GEMINI_BASE = `${GEMINI_ORIGIN}/v1beta`
+/**
+ * The Claude API (1.13.0, approved 2026-12-22): its client opens only
+ * /messages and /models on it (never the Files, Batches, token counting or
+ * Admin endpoints).
+ */
+export const ANTHROPIC_ORIGIN = 'https://api.anthropic.com'
+export const ANTHROPIC_BASE = `${ANTHROPIC_ORIGIN}/v1`
 /** Every real provider's API origin: a fake server's base may never be one of them. */
-const REAL_ORIGINS = [OPENAI_ORIGIN, GEMINI_ORIGIN]
+const REAL_ORIGINS = [OPENAI_ORIGIN, GEMINI_ORIGIN, ANTHROPIC_ORIGIN]
 
 export class NetworkBlockedError extends Error {
   constructor(url: string) {
@@ -68,8 +75,9 @@ export function isLoopbackOrigin(url: string): boolean {
 
 /**
  * A provider's API base for this run. Real runs: exactly that provider's
- * base (`real`: https://api.openai.com/v1 by default, or
- * https://generativelanguage.googleapis.com/v1beta for Gemini). Fixtures and
+ * base (`real`: https://api.openai.com/v1 by default,
+ * https://generativelanguage.googleapis.com/v1beta for Gemini, or
+ * https://api.anthropic.com/v1 for Claude). Fixtures and
  * tests (`fake: true`): a loopback base only, never a real API.
  */
 export function checkApiBase(base: string, fake: boolean, real: string = OPENAI_BASE): string {
@@ -121,11 +129,14 @@ export function checkUserBase(url: string): string {
 /**
  * A custom endpoint's base (Phase 10a): checkUserBase, and never a built-in
  * provider's host (use that provider: its key and checks are its own). In
- * fixtures mode and tests (`fake`): the local fake servers only.
+ * fixtures mode and tests (`fake`): the local fake servers only. `saved`: an
+ * endpoint you already have on the Claude API's host (added before 1.13.0,
+ * when it wasn't a built-in provider) keeps working; a new one is refused.
  */
-export function checkEndpointBase(url: string, fake = false): string {
+export function checkEndpointBase(url: string, fake = false, saved = false): string {
   const clean = checkUserBase(url)
-  if (REAL_ORIGINS.includes(new URL(clean).origin))
+  const origin = new URL(clean).origin
+  if (REAL_ORIGINS.includes(origin) && !(saved && origin === ANTHROPIC_ORIGIN))
     throw new Error('That’s a built-in provider: use it in its own part of Settings.')
   if (fake && !isLoopbackOrigin(clean))
     throw new Error('Fixtures mode and tests only talk to the local fake servers.')
