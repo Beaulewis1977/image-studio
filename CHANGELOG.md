@@ -24,8 +24,11 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
 - **One more host the app talks to:** `https://api.anthropic.com/v1`, only its
   messages and models list, only with your Anthropic key. A custom endpoint
   you already have there keeps working; a new one is refused.
-- **Prompt caching** on every Claude request. A reply's next step or a quick
-  follow-up costs less; a single message costs up to 25% more for its input.
+- **Prompt caching** asked for on every Claude request. With a prompt over the
+  model's minimum (512 to 4,096 tokens), a reply's next step or a quick
+  follow-up costs less (the cache lasts at least 5 minutes from its last
+  use), and a single message costs up to 25% more for its input. A shorter
+  prompt isn't cached and costs the normal price.
 - **Animate SVG** works with Claude models, with its worst case in the
   estimate as before.
 - `PRIVACY.md` and the file cards say what Anthropic keeps.
@@ -35,6 +38,27 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
 - Animate SVG suggests a cheaper chat model only when you have a key for it.
 - The price table says "Cache write (short)" and "(long)": the times differ
   between OpenAI and Anthropic.
+- **A key from another provider is refused** in every built-in provider's
+  field, before it's saved or used (an Anthropic key, an Admin key too, in the
+  OpenAI field was saved and sent to OpenAI). Claude keys start with
+  "sk-ant-". One already saved in the wrong place isn't used any more: remove
+  it. A custom endpoint takes any key.
+- A new custom endpoint can't be on a built-in provider's host on another
+  port, or with a dot at its end.
+- A painted edit with any chat model that ends without a call to the edit tool
+  says so.
+
+### Fixed
+
+- **The daily cap holds with your own prices.** What's held for a request is
+  priced at the highest rate its tokens can be billed at. Your own prices
+  could make a long prompt's price, or a cache write's, lower than the normal
+  one, and a request could then cost more than was held.
+- **No price and no usage reported:** a reply from a new model, or a custom
+  endpoint with a blank price, counted as a known $0 when the provider didn't
+  report what it used. Its cost stays unknown, and the Billing page counts it
+  as a request with no price.
+- Animate SVG doesn't suggest a model you hid or one that's shut down.
 
 ### Known limits
 
@@ -45,13 +69,21 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
 - Estimates count all input at the cache-write price, so a long reply with
   tool steps usually costs less than its estimate.
 - A message in a chat with a PDF is estimated at the model's whole input limit
-  (1 million tokens), so it asks first and can be stopped by the daily cap,
+  (1 million tokens; 200,000 for Haiku 4.5), so it asks first and can be stopped by the daily cap,
   though it usually costs far less.
 - A request Claude declines counts at the tokens Anthropic reports, also the
   kinds it says it doesn't bill: the app may count slightly too much.
-- A picture over Claude's limits (10 MB, 8,000 pixels a side, or 3,000 with
-  more than 20 pictures) goes as a line of text; large PNGs the app makes can
-  be over it. Claude can still edit it with the image model you picked.
+- **PDF pages aren't counted before sending.** Claude takes at most 600 PDF
+  pages in a request (100 with Haiku 4.5) and no PDF with a password, and
+  refuses the rest (not charged). A PDF goes with every later message, so
+  they're refused too: the reply says to remove the PDF, branch from a message
+  before it, or pick another chat model.
+- An earlier picture in the chat, or one a tool made, that's over Claude's
+  limits (10 MB as it's sent, about 7.5 MB as a file; 8,000 pixels a side, or
+  3,000 with more than 20 pictures) goes as a line of text; large PNGs the app
+  makes can be over it. Claude can still edit it with the image model you
+  picked. One you attach to the message stops it before it's sent, and one the
+  AI asks to read from your folders is refused on its card.
 - Opus and Sonnet 5.5 and 5.6 and Fable 5.1 and 5.2 can't be made to call the
   edit tool: a painted edit may get only an answer in words (the reply says
   so).
@@ -74,6 +106,9 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
   (moved out of Gemini's), `Estimator.charsPerToken`, and
   `tools/fake-anthropic/server.ts`, which refuses what the docs say the real
   API refuses.
+- `boundLines` (`src/shared/pricing.ts`) marks a bound's lines,
+  `ChatOps.imageProblem` says what pictures a provider won't take, and
+  `NetPolicy.anthropic` allows two routes, each with its own method.
 - Each guard was undone once on purpose and a test failed.
 
 ## 1.12.1: Money and data fixes

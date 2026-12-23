@@ -50,7 +50,7 @@ Sources: [Retention](https://privacy.claude.com/en/articles/7996866-how-long-do-
 - **Training:** "By default, we will not use your inputs or outputs from our commercial products" (the API is one) to train models. Feedback you send Anthropic yourself is an exception.
 - **Retention:** Anthropic deletes inputs and outputs "within 30 days of receipt or generation". What's flagged as breaking its Usage Policy is kept up to 2 years, and its safety scores up to 7 years. Claude Opus 5.6 and the Fable models require the 30-day retention.
 - **Conversations** aren't stored for later turns: the app sends the whole chat from its own copy with every message.
-- **Prompt caching** is on: Anthropic holds a processed form of the prompt (not the text) in memory for 5 minutes, so a follow-up costs less.
+- **Prompt caching** is asked for on every request: for a prompt over the model's minimum (512 to 4,096 tokens), Anthropic holds a processed form of it (not the text) in memory, so a follow-up costs less. It's kept for at least 5 minutes from its last use, then deleted "promptly, though not immediately".
 - The app doesn't use Anthropic's Files or Batches API, so nothing is left there for you to delete.
 
 ### Custom endpoints
