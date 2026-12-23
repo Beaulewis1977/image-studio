@@ -312,6 +312,8 @@ export interface ToolPlugin<A = unknown> {
    * other call.
    */
   detach?: boolean
+  /** Its arguments can be very long (ToolDef.longInput). */
+  longInput?: boolean
   /** A drawing tool (1.14.0): offered for a code drawing only, where nothing else is. */
   draws?: boolean
   /**

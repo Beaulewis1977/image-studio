@@ -139,6 +139,7 @@ import { createOpenAIBatchOps } from './providers/openai/batch'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
 import { SvgRenderWindow } from './media/svg-render'
+import { drawTools } from './tools/draw-tools'
 import { mediaTools } from './tools/media-tools'
 import { fileTools } from './tools/file-tools'
 import { FilePreviews } from './files/ai-previews'
@@ -605,6 +606,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         ffmpeg: () => ffmpeg,
         checkSvg: (svg) => svgShow.check(svg)
       }),
+      // Code drawings (1.14.0).
+      ...drawTools({ checkSvg: (svg) => svgShow.check(svg) }),
       ...fileTools({
         folders: () => fileAccess.folders,
         explorer: () => fileAccess.explorer,

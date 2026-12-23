@@ -178,6 +178,7 @@ import {
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
+import { DRAW_GUIDANCE } from '../tools/draw-tools'
 import { ANIMATE_SVG, SVG_TOOLS } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
@@ -3740,16 +3741,18 @@ export class ChatService {
       // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
       guidance: user.helper
         ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
-        : [
-            toolGuidance(
-              mode,
-              imageInfo,
-              !!imageInfo?.image?.edit,
-              send.mode === 'general',
-              canLoad
-            ),
-            ...this.toolLines(turn, offered)
-          ].join(' '),
+        : turn.draw
+          ? DRAW_GUIDANCE
+          : [
+              toolGuidance(
+                mode,
+                imageInfo,
+                !!imageInfo?.image?.edit,
+                send.mode === 'general',
+                canLoad
+              ),
+              ...this.toolLines(turn, offered)
+            ].join(' '),
       extra: [
         forced
           ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
@@ -4474,7 +4477,8 @@ export class ChatService {
   private printOf(rt: Runtime, asstId: string): { print?: PrintSize } {
     const replyTo = rt.log.get(asstId)?.replyTo
     const send = replyTo ? rt.log.get(replyTo)?.send : undefined
-    if (!send?.print) return {}
+    // (A code drawing is made at no size: its print size is picked in Save for print.)
+    if (!send?.print || drawsCode(send)) return {}
     const rules = this.d.registry.model(send.imageModel)?.image?.sizes.custom
     return printFits(send.print, send.image, rules) ? { print: send.print } : {}
   }

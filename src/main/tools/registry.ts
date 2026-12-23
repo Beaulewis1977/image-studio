@@ -135,7 +135,12 @@ export class ToolRegistry {
         log.warn(`Tool ${t.name} left out: ${p}`)
         continue
       }
-      out.push({ name: t.name, description: t.description(turn), parameters })
+      out.push({
+        name: t.name,
+        description: t.description(turn),
+        parameters,
+        ...(t.longInput ? { longInput: true } : {})
+      })
     }
     return out
   }
