@@ -93,6 +93,9 @@ export async function checkWritten(
     return { problem: `The SVG is over ${maxBytes / 1024} KB: make it simpler.` }
   const safe = sanitizeSvg(svg)
   if (!safe) return { problem: 'That isn’t an SVG the app can read (it needs an <svg> root).' }
+  // Cleaned it can be longer (escapes): it must still fit to be sent back later.
+  if (Buffer.byteLength(safe.svg) > maxBytes)
+    return { problem: `The SVG is over ${maxBytes / 1024} KB: make it simpler.` }
   const v = await d.checkSvg(safe.svg).catch(() => null)
   return v?.state === 'heavy'
     ? { problem: `The SVG is too complex to show: ${v.why}. Make it simpler.` }

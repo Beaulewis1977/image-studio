@@ -178,7 +178,7 @@ import {
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
-import { DRAW_GUIDANCE } from '../tools/draw-tools'
+import { currentDrawing, drawGuidance } from '../tools/draw-tools'
 import { ANIMATE_SVG, SVG_TOOLS } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
@@ -317,7 +317,8 @@ function draftOf(m: Message): Draft {
     ...(m.helper ? { helper: true } : {}),
     ...(m.helperLayer ? { helperLayer: m.helperLayer } : {}),
     ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
-    ...(m.animate ? { animate: m.animate } : {})
+    ...(m.animate ? { animate: m.animate } : {}),
+    ...(m.drawFrom ? { drawFrom: m.drawFrom } : {})
   }
 }
 
@@ -1628,6 +1629,7 @@ export class ChatService {
     let cost: Cost
     let includesImage = false
     let animateProblem: string | undefined
+    let drawStop: string | undefined
     let video: { bound: Cost; label: string; clip: string; problem: string | null } | undefined
     // A Direct clip's options as fitted (its length and resolution): part of its card's fingerprint.
     let fitted: VideoOptions | null = null
@@ -1669,9 +1671,12 @@ export class ChatService {
         attachments,
         layeredDraft
       )
-      const turn = sk.turn
+      // A code drawing: the drawing it changes goes in the request as text.
+      const from = sk.turn.draw ? await this.drawSource(log, draft) : null
+      if (from?.stop) drawStop = from.problem
+      const turn = from?.source ? { ...sk.turn, drawFrom: from.source } : sk.turn
       // "Animate SVG": the SVG goes in the request as text, so it counts.
-      const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
+      const source = draft.animate ? await this.svgSource(draft.animate.sourceId) : null
       if (source && 'problem' in source) animateProblem = source.problem
       const fz = fileSize(files)
       const est = this.chatLines(
@@ -1689,7 +1694,8 @@ export class ChatService {
           (draft.helper
             ? this.helperText(send, attachments, draft.helperLayer, sk.inUse.length > 0).length
             : 0) +
-          (source && 'svg' in source ? source.svg.length : 0),
+          (source && 'svg' in source ? source.svg.length : 0) +
+          (from?.source ? currentDrawing(from.source).length : 0),
         ctx.images + attachments.length,
         fz
       )
@@ -1788,8 +1794,8 @@ export class ChatService {
           ? { inputProblem: planBlocker(plan)! }
           : animateProblem && send.mode === 'chat'
             ? { inputProblem: animateProblem }
-            : this.drawProblem(draft)
-              ? { inputProblem: this.drawProblem(draft)! }
+            : (this.drawProblem(draft) ?? drawStop)
+              ? { inputProblem: (this.drawProblem(draft) ?? drawStop)! }
               : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
@@ -2155,6 +2161,7 @@ export class ChatService {
       action,
       preset,
       animate,
+      drawFrom,
       fileName: rawName,
       helper,
       helperLayer,
@@ -2171,6 +2178,11 @@ export class ChatService {
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
+    // The drawing you picked to change (1.14.0): one of this chat's.
+    if (drawFrom && drawsCode(send)) {
+      const from = await this.drawSource(rt.log.list(), draft)
+      if (from.stop) throw new Error(from.problem)
+    }
     const files = this.draftFiles(fileIds)
     const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
@@ -2220,6 +2232,7 @@ export class ChatService {
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
+      ...(drawFrom && drawsCode(send) && !animate ? { drawFrom } : {}),
       ...(fileName ? { fileName } : {}),
       ...(helper ? { helper: true as const } : {}),
       ...(helper && helperLayer ? { helperLayer } : {}),
@@ -3036,19 +3049,56 @@ export class ChatService {
    * a description), or why it can't be sent: never dropped silently (the
    * result would claim it as its parent; review of PR #20).
    */
-  private async animateSource(id: string | null): Promise<{ svg: string } | { problem: string }> {
+  private async svgSource(
+    id: string | null,
+    what: 'animate' | 'change' = 'animate'
+  ): Promise<{ svg: string } | { problem: string }> {
     if (!id) return { svg: '' }
     const name = this.d.db.assets.get(id)?.name
     const b = await this.d.images.bytesOf(id).catch(() => null)
     if (!b)
-      return { problem: 'The SVG to animate isn’t there any more (or its drive isn’t connected).' }
+      return { problem: `The SVG to ${what} isn’t there any more (or its drive isn’t connected).` }
     const safe = /svg/i.test(b.mime) ? sanitizeSvg(b.bytes) : null
     if (!safe) return { problem: `“${name ?? 'That image'}” isn’t an SVG the app can read.` }
     if (Buffer.byteLength(safe.svg) > ANIMATE_SOURCE_MAX)
       return {
-        problem: `“${name ?? 'That SVG'}” is over ${ANIMATE_SOURCE_MAX / 1024} KB after cleaning, too large to send: pick a simpler one, or animate from a description.`
+        problem: `“${name ?? 'That SVG'}” is over ${ANIMATE_SOURCE_MAX / 1024} KB after cleaning, too large to send: pick a simpler one, or ${what === 'animate' ? 'animate' : 'draw a new one'} from a description.`
       }
     return { svg: safe.svg }
+  }
+
+  /**
+   * The drawing a code drawing changes (1.14.0): the one you picked, else the
+   * newest SVG in the chat before the message. Its cleaned code goes with the
+   * message. `problem`: why it can't be sent; `stop`: you picked it, so
+   * nothing is sent without it.
+   */
+  private async drawSource(
+    messages: Message[],
+    m: Pick<Message, 'attachments' | 'drawFrom'> & { id?: string }
+  ): Promise<{
+    source?: NonNullable<TurnInfo['drawFrom']>
+    problem?: string
+    handle?: string
+    stop?: boolean
+  }> {
+    // Only what was in the chat before it (a message being worked out isn't there yet).
+    const at = m.id ? messages.findIndex((x) => x.id === m.id) : -1
+    const draft = { id: '(draft)', role: 'user', status: 'queued', attachments: m.attachments }
+    const [list, upTo] =
+      at >= 0 ? [messages.slice(0, at + 1), m.id!] : [[...messages, draft as Message], draft.id]
+    const svgs = [...imageHandles(list, upTo)].filter(([id]) =>
+      /svg/i.test(this.d.db.assets.get(id)?.mime ?? '')
+    )
+    const found = m.drawFrom ? svgs.find(([id]) => id === m.drawFrom) : svgs.at(-1)
+    const stop = !!m.drawFrom
+    if (!found)
+      return stop ? { stop, problem: 'The drawing to change isn’t in this chat any more.' } : {}
+    const [assetId, handle] = found
+    const r = await this.svgSource(assetId, 'change')
+    if ('problem' in r) return { problem: r.problem, handle, stop }
+    const name = this.d.db.assets.get(assetId)?.name ?? 'Drawing'
+    return { source: { assetId, handle, name, svg: r.svg } }
   }
 
   private capError(block: ConfirmNeed): ProviderError {
@@ -3701,12 +3751,21 @@ export class ChatService {
       user.attachments,
       !!layered(user) || !!user.helperLayer
     )
-    const turn = sk.turn
+    // A code drawing: the drawing it changes, with the code the chat model gets.
+    // One you picked that can't go stops a new request; a request picked up
+    // after a restart goes on without it (as for "Animate SVG" below).
+    const from = sk.turn.draw ? await this.drawSource(rt.log.list(), user) : {}
+    if (from.stop && !resume)
+      throw new ProviderError(
+        appError('bad_request', 'The drawing can’t be changed', from.problem!),
+        'no'
+      )
+    const turn = from.source ? { ...sk.turn, drawFrom: from.source } : sk.turn
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
     // A new request is refused when its source can't go. One already sent (picked
     // up after a restart) is never stopped by it: it's read back and settled, and
     // a later step goes on without the source's text (review of PR #20).
-    const source = user.animate ? await this.animateSource(user.animate.sourceId) : { svg: '' }
+    const source = user.animate ? await this.svgSource(user.animate.sourceId) : { svg: '' }
     if ('problem' in source && !resume)
       throw new ProviderError(
         appError('bad_request', 'The SVG can’t be animated', source.problem),
@@ -3717,7 +3776,7 @@ export class ChatService {
     // the provider's stored history (it still holds the SVG, billed again but not in
     // this app's bound); the whole chat goes from the app's own copy instead, so its
     // bound is what's really sent (review 3 of PR #20).
-    const unchained = 'problem' in source
+    const unchained = 'problem' in source || (!!resume && !!from.problem)
     const mode = turn.imagePath
     let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
@@ -3742,7 +3801,7 @@ export class ChatService {
       guidance: user.helper
         ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
         : turn.draw
-          ? DRAW_GUIDANCE
+          ? drawGuidance(turn.drawFrom, from.problem ? from.handle : undefined)
           : [
               toolGuidance(
                 mode,
@@ -3768,7 +3827,14 @@ export class ChatService {
     let req: ChatRequest = {
       model: send.chatModel.model,
       instructions,
-      context: buildContext(rt.log.list(), user.id, this.loader, (id) => this.d.db.assets.get(id)),
+      context: buildContext(rt.log.list(), user.id, this.loader, (id) =>
+        this.d.db.assets.get(id)
+      ).map((it) =>
+        // The drawing's code goes with your message, in this reply's requests only.
+        turn.drawFrom && it.key === user.id && it.role === 'user'
+          ? { ...it, text: `${it.text}\n\n${currentDrawing(turn.drawFrom)}` }
+          : it
+      ),
       ...(effort !== 'default' ? { reasoningEffort: effort } : {}),
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),

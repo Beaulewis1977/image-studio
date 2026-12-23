@@ -97,6 +97,11 @@ export interface Draft extends SendOptions {
   steer?: boolean
   /** "Animate SVG" (Phase 7b): the chat writes an animated SVG (from this SVG, or from the prompt). */
   animate?: AnimateRequest
+  /**
+   * A code drawing (1.14.0): the drawing in this chat you picked to change
+   * ("Change this drawing…"). Absent: the newest one in the chat.
+   */
+  drawFrom?: string
   /** The composer's Name box (Phase 14a): the file name for this message's images (wins over the chat model's). */
   fileName?: string
   /**
@@ -362,6 +367,8 @@ export interface Message {
   steer?: boolean
   /** Sent as "Animate SVG" (Phase 7b). */
   animate?: AnimateRequest
+  /** A code drawing: the drawing you picked to change (1.14.0). */
+  drawFrom?: string
   /** User messages: the Name box (Phase 14a). */
   fileName?: string
   /** Sent with "Write the prompt" (Phase 14b); on its reply too (shown as a Prompt card). */
