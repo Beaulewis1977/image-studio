@@ -421,6 +421,7 @@ function ImageCardInner({
               loading="lazy"
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
               style={asset?.media === 'video' ? videoBox(asset.width, asset.height) : undefined}
+              onLoad={() => setLoaded((n) => n + 1)}
             />
           ) : (
             <img

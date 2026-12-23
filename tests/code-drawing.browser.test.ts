@@ -140,11 +140,28 @@ describe('a code drawing’s card', () => {
     })
   })
 
+  it('an animated one starts paused with reduce motion on (its still picture), and plays', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    await inChat({ codeDrawing: 'moving' }, async (page) => {
+      const card = page.locator('[data-message-id="m-a9"] [data-image-card="done"]')
+      const img = card.locator('img[data-anim]')
+      expect(await img.getAttribute('data-anim')).toBe('paused')
+      expect(await img.getAttribute('src')).toMatch(/draw-1\/thumb-512/)
+      await card.getByRole('button', { name: 'Play animation' }).click()
+      await expect.poll(() => img.getAttribute('data-anim')).toBe('playing')
+      expect(await img.getAttribute('src')).toMatch(/draw-1$/)
+    })
+  })
+
   it('too complex to preview: says so, with View code and Show in folder', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     await inChat({ codeDrawing: 'heavy' }, async (page) => {
       const line = page.locator('[data-message-id="m-a9"] [data-too-complex]')
       await expect.poll(() => line.textContent()).toMatch(/^Too complex to preview/)
+      // Its notice doesn't move: nothing to pause.
+      expect(await page.locator('[data-message-id="m-a9"] [data-anim-toggle]').count()).toBe(0)
       await line.getByRole('button', { name: 'Show in folder' }).click()
       await expect.poll(() => calls(page, 'showImageInFolder')).toEqual([['draw-1']])
       await line.getByRole('button', { name: 'View code' }).click()

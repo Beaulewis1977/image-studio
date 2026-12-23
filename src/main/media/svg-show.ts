@@ -9,10 +9,10 @@
 // drawn, so each SVG is tried once (again if its file or the limits change).
 
 import { createHash } from 'node:crypto'
-import type { Asset, SvgDrawn } from '@shared/entities'
+import type { Asset } from '@shared/entities'
 import { log } from '../core/logger'
 import { svgProblem } from './svg-limits'
-import { sanitizeSvg, svgAnimation, svgSize } from './svg-safe'
+import { sanitizeSvg, svgAnimation, svgMoves, svgSize } from './svg-safe'
 import type { TestDraw } from './svg-tiles'
 
 /** Raised when the limits or the test change: every SVG is then tried again. */
@@ -31,8 +31,8 @@ export interface SvgShowDeps {
     limitMs: number
   ): Promise<TestDraw>
   asset(id: string): Asset | undefined
-  /** Keep what the test found on the image's record. */
-  record(id: string, drawn: SvgDrawn): void
+  /** Keep what the test found on the image's record (and, for an older one, that it moves). */
+  record(id: string, found: Pick<Asset, 'svgDrawn' | 'animated' | 'durationMs'>): void
 }
 
 /** What the check of one cleaned SVG found. `why`: too heavy, in a few words. */
@@ -90,8 +90,18 @@ export class SvgShow {
     const v = await this.check(safe.svg)
     const ok = v.state === 'ok'
     if (!ok) log.info(`An SVG isn't drawn live: ${v.why}`)
-    this.d.record(id, { check: SVG_CHECK, sha256, ok })
+    this.d.record(id, { svgDrawn: { check: SVG_CHECK, sha256, ok }, ...svgMoves(safe.svg) })
     return ok ? safe.svg : TOO_COMPLEX_SVG
+  }
+
+  /**
+   * An animated SVG's first frame (a PNG, for its thumbnail: a still where it
+   * must not move), or null: it can't be drawn.
+   */
+  async still(bytes: Uint8Array): Promise<Uint8Array | null> {
+    const safe = sanitizeSvg(bytes)
+    const v = safe ? await this.check(safe.svg) : null
+    return (v?.state === 'ok' && v.png) || null
   }
 }
 

@@ -532,6 +532,12 @@ export function svgSize(svg: string): { width: number; height: number } | null {
   return null
 }
 
+/** The record's fields for an SVG that moves (1.14.0): it can be paused, and starts paused with reduce motion on. */
+export function svgMoves(svg: string): { animated?: true; durationMs?: number } {
+  const a = svgAnimation(svg)
+  return a.animated ? { animated: true, ...(a.durationMs ? { durationMs: a.durationMs } : {}) } : {}
+}
+
 const toMs = (n: string, unit: string): number =>
   Number(n) * (unit.toLowerCase() === 'ms' ? 1 : 1000)
 

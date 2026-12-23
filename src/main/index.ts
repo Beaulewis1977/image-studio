@@ -656,9 +656,9 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const svgShow = new SvgShow({
     testDraw: (...a) => svgTest.testDraw(...a),
     asset: (id) => db.assets.get(id),
-    record: (id, svgDrawn) => {
+    record: (id, found) => {
       const a = db.assets.get(id)
-      if (a) db.assets.put({ ...a, svgDrawn })
+      if (a) db.assets.put({ ...a, ...found })
     }
   })
   const convert = new ConvertService({
@@ -687,6 +687,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     posterOf: (id) => convert.posterOf(id),
     asset: (id) => db.assets.get(id),
     assets: () => db.assets.list(),
+    svgStill: (bytes) => svgShow.still(bytes),
     render: thumbWorker.render,
     readFile: async (p) => new Uint8Array(await readFile(p)),
     onFileState: (id, s) => gallery.setFileState(id, s)

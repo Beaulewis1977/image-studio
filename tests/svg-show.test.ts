@@ -6,6 +6,8 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
 import type { TestDraw } from '../src/main/media/svg-tiles'
+import { imageFacts } from '../src/main/chat/context'
+import { ThumbnailService } from '../src/main/gallery/thumbs'
 import { encodePng } from '../src/main/fixtures/png'
 import { FREEZE_SVG } from '../tools/fake-openai/freeze-svg'
 import { chatHarness, type ChatHarness } from './chat-harness'
@@ -37,7 +39,7 @@ beforeEach(() => {
       return answer()
     },
     asset: (id) => h.db.assets.get(id),
-    record: (id, svgDrawn) => void h.db.assets.put({ ...h.db.assets.get(id)!, svgDrawn })
+    record: (id, found) => void h.db.assets.put({ ...h.db.assets.get(id)!, ...found })
   })
 })
 afterEach(() => h?.close())
@@ -156,6 +158,56 @@ describe('any saved SVG', () => {
     )
     await Promise.all([serve(`studio-asset://${a.id}`), serve(`studio-asset://${a.id}/thumb-256`)])
     expect(tried.map((t) => t.times)).toEqual([[0, 1000, 2000]])
+  })
+})
+
+describe('an animated SVG', () => {
+  const MOVES = CIRCLE.replace(
+    '/></svg>',
+    '><animate attributeName="r" to="1" dur="3s"/></circle></svg>'
+  )
+  const PICTURE = new Uint8Array([7, 7, 7])
+  const thumbs = () => {
+    const made: { bytes: Uint8Array; mime: string }[] = []
+    const t = new ThumbnailService({
+      dataDir: h.dataDir,
+      fileOf: (id) => h.images.fileOf(id),
+      asset: (id) => h.db.assets.get(id),
+      assets: () => h.db.assets.list(),
+      svgStill: (bytes) => show.still(bytes),
+      render: async (bytes, mime) => {
+        made.push({ bytes, mime })
+        return new Uint8Array([1])
+      },
+      readFile: async (p) => new Uint8Array(await readFile(p)),
+      onFileState: () => undefined
+    })
+    return { t, made }
+  }
+
+  it('is recorded as one that moves (so it can be paused), and the chat model is told', async () => {
+    h = await chatHarness('svg-moves')
+    const a = await saveSvg(MOVES)
+    expect(a).toMatchObject({ animated: true, durationMs: 3000 })
+    expect(imageFacts(a)).toBe('animated SVG, 3 s, 200×100')
+    expect((await saveSvg(CIRCLE)).animated).toBeUndefined()
+    // One saved before 1.14.0: recorded when it's first shown.
+    h.db.assets.put({ ...a, animated: undefined, durationMs: undefined })
+    await serve(`studio-asset://${a.id}`)
+    expect(h.db.assets.get(a.id)).toMatchObject({ animated: true, durationMs: 3000 })
+  })
+
+  it('has a still thumbnail, its first frame; another SVG none; a heavy one none', async () => {
+    h = await chatHarness('svg-still')
+    answer = async () => ({ state: 'ok', png: PICTURE })
+    const { t, made } = thumbs()
+    expect(await t.get((await saveSvg(MOVES)).id, 512)).toMatch(/\.webp$/)
+    expect(made).toEqual([{ bytes: PICTURE, mime: 'image/png' }])
+    expect(tried[0].times[0]).toBe(0)
+    expect(await t.get((await saveSvg(CIRCLE)).id, 512)).toBeNull()
+    answer = async () => ({ state: 'heavy' })
+    expect(await t.get((await saveSvg(MOVES.replace('9', '8'))).id, 512)).toBeNull()
+    expect(made).toHaveLength(1)
   })
 })
 

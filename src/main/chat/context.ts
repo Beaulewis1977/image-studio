@@ -90,6 +90,7 @@ export function imageFacts(
     Partial<Pick<Asset, 'media' | 'animated' | 'frames' | 'durationMs' | 'fps' | 'lineage'>>
 ): string {
   const fmt = FORMAT_LABEL[a.format.toLowerCase()] ?? a.format.toUpperCase()
+  // (An SVG saved before 1.14.0 has only its lineage to say so.)
   const svgMoves = a.format.toLowerCase() === 'svg' && a.lineage?.kind === 'animate'
   const parts: string[] = []
   if (a.media === 'video') parts.push(`${fmt} video`)

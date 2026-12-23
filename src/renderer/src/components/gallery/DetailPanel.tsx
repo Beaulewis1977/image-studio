@@ -190,7 +190,9 @@ export function DetailPanel({
           >
             {d.file === 'ok' ? (
               <img
-                src={a.format === 'svg' ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')}
+                src={
+                  a.format === 'svg' && !a.animated ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')
+                }
                 alt=""
                 className="size-full object-contain"
                 onLoad={() => setLoaded((n) => n + 1)}

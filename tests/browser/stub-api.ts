@@ -1932,7 +1932,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           sessionId: 's-3',
           createdAt: NOW,
           tool: { name: 'draw_svg', source: { kind: 'app' as const } },
-          svgDrawn: { check: 1, sha256: 'x', ok: opts.codeDrawing !== 'heavy' }
+          svgDrawn: { check: 1, sha256: 'x', ok: opts.codeDrawing !== 'heavy' },
+          ...(opts.codeDrawing === 'ok' ? {} : { animated: true, durationMs: 3000 })
         }
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a

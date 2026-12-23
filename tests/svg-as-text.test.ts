@@ -78,7 +78,7 @@ describe('an SVG a reply made', () => {
       const next = sent().slice(before)
       expect(next).toHaveLength(1)
       const text = JSON.stringify(next[0])
-      expect(text).toMatch(/Image img_1 that you made \(animated SVG, 40×30\)/)
+      expect(text).toMatch(/Image img_1 that you made \(animated SVG, 1 s, 40×30\)/)
       expect(text).not.toMatch(/image\/svg|input_image|"type":"image"/)
       // Its code was in your first message (the script); nowhere else (Gemini's note is dropped).
       expect(text.match(/sun-marker/g)).toHaveLength(1)
