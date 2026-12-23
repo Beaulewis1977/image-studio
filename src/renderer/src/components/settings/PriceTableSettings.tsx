@@ -16,8 +16,8 @@ type Save = (patch: Partial<SpendingSettings>) => void
 const UNIT_LABEL: Record<PriceUnit, string> = {
   input_token: 'Input',
   cached_input_token: 'Cached input',
-  cache_write_token: 'Cache write (30 min)',
-  cache_write_long_token: 'Cache write (12 h)',
+  cache_write_token: 'Cache write (short)',
+  cache_write_long_token: 'Cache write (long)',
   output_token: 'Output',
   image_input_token: 'Image input',
   cached_image_input_token: 'Cached image input',

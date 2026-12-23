@@ -2922,11 +2922,12 @@ export class ChatService {
     animate = false
   ): Cost {
     const size = requestSize(req)
+    const perToken = this.d.registry.get(send.chatModel.provider)?.estimate.charsPerToken ?? 4
     const linesFor = (s: ReturnType<typeof requestSize>, tokens = 0): UsageLine[] | null =>
       this.chatLines(
         send.chatModel,
-        // About 4 characters a token, as the providers' estimates count.
-        s.chars + 2000 + tokens * 4,
+        // Tokens as characters, at the rate the provider's estimate counts them.
+        s.chars + 2000 + tokens * perToken,
         s.images,
         s.files,
         req.maxOutputTokens

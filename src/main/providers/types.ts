@@ -384,6 +384,8 @@ export interface RequestSize {
 
 export interface Estimator {
   chat?(model: string, inputChars: number, imageInputs: number): UsageLine[]
+  /** Characters a token, as `chat` counts them (absent: 4). */
+  charsPerToken?: number
   /**
    * Upper bounds, for the daily cap's hard stop: never less than the request
    * can cost (output tokens: one, as the price per token; the app bounds how
