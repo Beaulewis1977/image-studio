@@ -6,6 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
 import type { TestDraw } from '../src/main/media/svg-tiles'
+import { encodePng } from '../src/main/fixtures/png'
 import { FREEZE_SVG } from '../tools/fake-openai/freeze-svg'
 import { chatHarness, type ChatHarness } from './chat-harness'
 
@@ -125,6 +126,15 @@ describe('any saved SVG', () => {
     answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
     expect(await (await serve(`studio-asset://${a.id}`)).text()).toContain('r="8"')
     expect(tried).toHaveLength(2)
+  })
+
+  it('one that isn’t drawn can’t be attached: the window would copy the notice', async () => {
+    h = await chatHarness('svg-show-attach')
+    const a = await saveSvg(CIRCLE)
+    answer = async () => ({ state: 'heavy' })
+    await serve(`studio-asset://${a.id}`)
+    const png = encodePng(200, 100, () => [9, 9, 9, 255])
+    await expect(h.uploads.addCopy(a.id, png, ['png'])).rejects.toThrow(/too complex to draw/)
   })
 
   it('one that couldn’t be tried isn’t shown and nothing is recorded: tried again next time', async () => {

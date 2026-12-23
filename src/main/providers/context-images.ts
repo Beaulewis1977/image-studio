@@ -6,6 +6,15 @@
 
 import { ProviderError, type ChatEvent, type ContextImage, type ContextItem } from './types'
 
+/**
+ * An SVG (one a reply made: an attached one goes as a PNG copy). No chat model
+ * takes it as a picture (1.14.0; none of the providers' docs lists it).
+ */
+const isSvg = (img: ContextImage): boolean => /^image\/svg\+xml\b/i.test(img.mime)
+
+/** An image that never goes as pixels, whoever asks for it: its text line does. */
+export const lineOnly = (img: ContextImage): boolean => !!img.tooLarge || isSvg(img)
+
 /** The note on a reply when its message's images didn't go to the model. */
 export const IMAGE_NOT_SENT = 'Image not sent: this model can’t read images.'
 
@@ -63,10 +72,10 @@ export function pixelsToSend(
   newest: number,
   skip: (item: ContextItem) => boolean = () => false
 ): Set<ContextImage> {
-  const all = items.flatMap((i) => (skip(i) ? [] : i.images))
+  const all = items.flatMap((i) => (skip(i) ? [] : i.images)).filter((i) => !isSvg(i))
   const pixels = new Set<ContextImage>(all.slice(-newest))
   const lastUser = [...items].reverse().find((i) => i.role === 'user')
-  const current = new Set(lastUser?.images ?? [])
+  const current = new Set(lastUser?.images.filter((i) => !isSvg(i)) ?? [])
   for (const img of current) pixels.add(img)
   // A photo you've sent as a copy without location: its earlier occurrences
   // (the original, sent before) go as a text line only, never as pixels. The

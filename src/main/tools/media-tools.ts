@@ -36,6 +36,8 @@ import type { Rejected, ToolCallCtx, ToolPlugin } from './types'
 
 export const CONVERT_MEDIA = 'convert_media'
 export const ANIMATE_SVG = 'animate_svg'
+/** Tools whose arguments hold SVG code (their reply's own provider note isn't kept). */
+export const SVG_TOOLS: readonly string[] = [ANIMATE_SVG]
 
 const FREE: Cost = { lines: [], usd: 0, unknown: false }
 

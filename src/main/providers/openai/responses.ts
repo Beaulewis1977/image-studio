@@ -46,7 +46,7 @@ import { createHash } from 'node:crypto'
 import { familyOf, usage } from '@shared/pricing'
 import type { UsageLine } from '@shared/providers/types'
 import { parseSse } from '../../net/sse'
-import { imageLine, pixelsToSend } from '../context-images'
+import { imageLine, lineOnly, pixelsToSend } from '../context-images'
 import { fileText, loadFile, pdfDataUrl } from '../context-files'
 import {
   ProviderError,
@@ -200,10 +200,10 @@ export async function toInput(
     } else {
       const parts: Json[] = [{ type: 'input_text', text: it.output || 'Done.' }]
       // A tool result's images always go as pixels, except over 40 MP (1.10.0,
-      // round 1 of the review: its text line, as everywhere).
+      // round 1 of the review: its text line, as everywhere) and SVGs (1.14.0).
       for (const img of it.images)
         parts.push(
-          o.textOnly || img.tooLarge
+          o.textOnly || lineOnly(img)
             ? { type: 'input_text', text: imageLine(img, 'you') }
             : await inputImage(img)
         )

@@ -176,7 +176,7 @@ import {
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
-import { ANIMATE_SVG } from '../tools/media-tools'
+import { ANIMATE_SVG, SVG_TOOLS } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
@@ -4235,9 +4235,12 @@ export class ChatService {
     // only, never again with later messages (Gemini's note would carry its
     // function_result text), and the app's copy never holds it (a line says
     // what was read, in its place).
-    const sentFiles = filesSent(rt.log.get(asstId)).length > 0
+    // One that wrote an SVG (1.14.0) likewise: the note would send its whole
+    // code again with every later message, billed but not in the estimate.
+    const whole = rt.log.get(asstId)
+    const fresh = filesSent(whole).length > 0 || wroteSvg(whole)
     const note = lastOutcome?.state
-    if (!sentFiles && note?.keepAfterTools)
+    if (!fresh && note?.keepAfterTools)
       rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
@@ -6043,6 +6046,11 @@ export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCard
   return (m?.items ?? []).filter(
     (i): i is ReplyTool & { file: FileCardInfo } => i.type === 'tool' && !!i.file?.sent
   )
+}
+
+/** The reply called a tool with a whole SVG in its arguments (1.14.0). */
+function wroteSvg(m: Message | undefined): boolean {
+  return (m?.items ?? []).some((i) => i.type === 'tool' && SVG_TOOLS.includes(i.name))
 }
 
 /**
