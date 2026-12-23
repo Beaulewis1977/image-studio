@@ -215,6 +215,12 @@ async function buildBody(req: ChatRequest, rounds?: Json[][]): Promise<Json> {
     stream: true,
     ...(req.instructions.trim() ? { system: req.instructions } : {}),
     ...(req.tools.length ? { tools: toolsOf(req.tools) } : {}),
+    // A painted edit asks for the edit tool by name. Models that refuse that
+    // ("tool_choice: type "tool" and "any" are not supported") have it in
+    // their instructions only, and the reply says so when no edit was made.
+    ...(req.toolChoice && r?.forcedTools
+      ? { tool_choice: { type: 'tool', name: req.toolChoice } }
+      : {}),
     ...(effort ? { output_config: { effort } } : {}),
     // Never left to the workspace's default: US-only inference costs 1.1 times
     // the listed price. Models before Claude 4.6 don't take it (standard price).
@@ -358,6 +364,10 @@ function endedEarly(stop: string): string | undefined {
   return /^[a-z_]{1,40}$/.test(stop) ? stop : 'unknown'
 }
 
+/** A painted edit Claude answered without calling the edit tool. */
+export const NO_EDIT =
+  'Claude didn’t use the edit tool, so what you painted wasn’t changed. Send it again (say what to change), or use Direct mode.'
+
 export async function runChat(
   client: AnthropicClient,
   req: ChatRequest,
@@ -384,6 +394,8 @@ export async function runChat(
       type: 'notice',
       text: `Claude’s safety system declined this${r.category ? ` (${r.category.replaceAll('_', ' ')})` : ''}. Try rewording it, or another chat model.`
     })
+  else if (req.toolChoice && !toolCalls.some((c) => c.name === req.toolChoice))
+    ctx.emit({ type: 'notice', text: NO_EDIT })
   const lines: UsageLine[] = r.whole ? chatUsage(req.model, r.usage) : []
   if (!r.whole)
     ctx.emit({

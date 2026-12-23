@@ -271,7 +271,8 @@ export async function startFakeAnthropic(): Promise<FakeAnthropic> {
     if (isScripted(text)) calling.push(...scriptedCalls(text, step, names))
     else if (step === 0) {
       const forced = (b.tool_choice as Json | undefined)?.name
-      if (painted && names.includes('edit_image') && !/just talk/i.test(text))
+      if (/just talk/i.test(text)) calling.length = 0
+      else if (painted && names.includes('edit_image'))
         calling.push({ name: 'edit_image', args: { prompt: 'Changed', image_ids: [painted[1]] } })
       else if (forced) calling.push({ name: String(forced), args: {} })
       else if (names.includes('animate_svg'))
