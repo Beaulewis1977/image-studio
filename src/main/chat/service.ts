@@ -3738,6 +3738,8 @@ export class ChatService {
         ]
       }))
     const usage: UsageLine[] = []
+    // The image tool's lines of steps whose own usage was missing: for the images' cost only.
+    const imageUsage: UsageLine[] = []
     let toolCost = ZERO_COST
     // A reply picked up after a restart goes on from the step it was in.
     const stepBase = resume ? (resume.step ?? rt.log.get(asstId)?.step ?? 0) : 0
@@ -4109,6 +4111,7 @@ export class ChatService {
       // This step answered the tools before it (its own note covers them).
       afterTools = false
       usage.push(...outcome.usage)
+      imageUsage.push(...(outcome.imageUsage ?? []))
       if (last) break
       const text = ctx.roundText()
       // The images the built-in tool made in this step go with it in the app's
@@ -4203,7 +4206,7 @@ export class ChatService {
       rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
-    this.assignImageCosts(rt, asstId, cost)
+    this.assignImageCosts(rt, asstId, addCosts(cost, costOf(imageUsage, this.d.registry.prices())))
     return { text: rt.log.get(asstId)?.text ?? '', usage, cost }
   }
 

@@ -238,6 +238,12 @@ export interface ChatOutcome {
    * settles at exactly what was held for it, never less.
    */
   usageMissing?: boolean
+  /**
+   * With usageMissing: what its own image tool reported all the same. Only for
+   * its images' own cost (the gallery, exports): it's inside what was held,
+   * never counted again.
+   */
+  imageUsage?: UsageLine[]
   /** The note to continue from next turn. */
   state?: ChatState
 }

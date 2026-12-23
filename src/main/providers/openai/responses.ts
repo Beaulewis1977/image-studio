@@ -477,7 +477,8 @@ function itemDone(t: Turn, item: Json): void {
 function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: string): void {
   for (const item of outputItems(resp)) itemDone(t, item)
   const imageModel = t.imageModel ?? t.req.nativeImage?.model
-  let lines = responseUsage(resp, t.req.model, imageModel)
+  const reported = responseUsage(resp, t.req.model, imageModel)
+  let lines = reported
   // Images made, but the tool's usage wasn't reported ("can be omitted"): estimated.
   if (
     t.images.size &&
@@ -506,7 +507,9 @@ function finish(t: Turn, resp: Json, status: ChatOutcome['status'], reason?: str
     ...(reason ? { reason } : {}),
     toolCalls: [...t.toolCalls.values()],
     usage: whole ? lines : [],
-    ...(whole ? {} : { usageMissing: true }),
+    ...(whole
+      ? {}
+      : { usageMissing: true, imageUsage: reported.filter((l) => l.category === 'image') }),
     response: resp
   }
 }
@@ -660,7 +663,7 @@ function outcome(
     ...(f.reason ? { reason: f.reason } : {}),
     toolCalls: f.toolCalls,
     usage: f.usage,
-    ...(f.usageMissing ? { usageMissing: true } : {}),
+    ...(f.usageMissing ? { usageMissing: true, imageUsage: f.imageUsage } : {}),
     ...(state ? { state } : {})
   }
 }
