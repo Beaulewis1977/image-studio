@@ -632,7 +632,13 @@ describe('review fixes (PR #27)', () => {
 })
 
 describe('a chat reply with no usage reported (review 2, 6)', () => {
-  it.each(['chatnousage', 'chathalfusage'])('%s: counts what was held, never $0', async (how) => {
+  it.each([
+    'chatnousage',
+    'chathalfusage',
+    // Review re-check, 1: no output reported beside its thinking, and both 0 though it wrote text.
+    'chatnooutput',
+    'chatzerousage'
+  ])('%s: counts what was held, never less', async (how) => {
     h = await chatHarness(`gemini-${how}`, {
       spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
     })

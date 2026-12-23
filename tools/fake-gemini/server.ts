@@ -14,7 +14,8 @@
 //   midstream (an error event after some text) · nousage (an image comes back
 //   with no usage) · triple (three images in one reply, each billed) ·
 //   triplenousage (three images, no usage) · chatnousage (a chat reply with no
-//   usage) · chathalfusage (its input only)
+//   usage) · chathalfusage (its input only) ·
+//   chatnooutput (its input and thinking, no output) · chatzerousage (both 0)
 // Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
 // refuses `store: true`, `background`, `task` and a missing duration), the
 // clip inline in the stream; nothing is kept, and there's nothing to GET by
@@ -39,6 +40,13 @@ import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 type Json = Record<string, unknown>
 
 export const FAKE_GEMINI_KEY = 'AIza-fake-gemini-ok-0123456789abcd'
+
+/** Chat scenarios whose usage isn't whole. */
+const CHAT_USAGE: Record<string, (input: number) => Json> = {
+  chathalfusage: (n) => ({ total_input_tokens: n }),
+  chatnooutput: (n) => ({ total_input_tokens: n, total_thought_tokens: 30 }),
+  chatzerousage: () => ({ total_input_tokens: 0, total_output_tokens: 0 })
+}
 
 /**
  * The models the fake lists: mapped ones; a chat model the map doesn't know
@@ -535,8 +543,8 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           model,
           ...(scenario === 'chatnousage'
             ? {}
-            : scenario === 'chathalfusage'
-              ? { usage: { total_input_tokens: inTokens } }
+            : CHAT_USAGE[scenario]
+              ? { usage: CHAT_USAGE[scenario](inTokens) }
               : {
                   usage: {
                     total_input_tokens: inTokens,

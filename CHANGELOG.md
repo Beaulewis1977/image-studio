@@ -59,7 +59,8 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
   endpoint with a blank price, counted as a known $0 when the provider didn't
   report what it used. Its cost stays unknown, and the Billing page counts it
   as a request with no price.
-- **A Gemini chat reply that finishes without its usage** counted $0 and let
+- **A Gemini chat reply that finishes without its whole usage** (its input and
+  its output, above 0 when it made anything) counted too little, or $0, and let
   its hold go. It now counts what was held for it and says so (or stays
   unknown when its price is), as with the other providers.
 - Animate SVG doesn't suggest a model you hid or one that's shut down.

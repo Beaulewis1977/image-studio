@@ -615,12 +615,21 @@ export async function runChat(
       name: String(s.name ?? ''),
       args: s.arguments === null ? null : fillNulls(s.arguments ?? {}, defs.get(String(s.name)))
     }))
-  // Its whole usage: its input, and what it wrote or thought. Without it the
-  // reply settles at what was held for it, or stays unknown with no price
-  // (1.13.0, as for the others): never a known $0.
+  // Its whole usage: its input and its output, with some output when it made
+  // anything (thinking alone doesn't count). Without it the reply settles at
+  // what was held for it, or stays unknown with no price (1.13.0, as for the
+  // others): never too low, never a known $0.
+  const made =
+    toolCalls.length > 0 ||
+    turn.some(
+      (s) =>
+        s.type === 'model_output' &&
+        ((s.content as Json[] | undefined) ?? []).some((c) => c.type !== 'text' || !!c.text)
+    )
   const whole =
     typeof u?.total_input_tokens === 'number' &&
-    (typeof u.total_output_tokens === 'number' || typeof u.total_thought_tokens === 'number')
+    typeof u.total_output_tokens === 'number' &&
+    (u.total_output_tokens > 0 || !made)
   if (!whole)
     ctx.emit({
       type: 'notice',
