@@ -1,0 +1,157 @@
+// Which SVGs are drawn live (1.14.0): only those under the limits whose test
+// draw finished in time. Any other is kept as it is and shows the app's own
+// "Too complex to preview" picture. The hidden window is a fake here.
+
+import { readFile, writeFile } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Message, ReplyImage } from '../src/shared/chat'
+import type { TestDraw } from '../src/main/media/svg-tiles'
+import { FREEZE_SVG } from '../tools/fake-openai/freeze-svg'
+import { chatHarness, type ChatHarness } from './chat-harness'
+
+const electron = vi.hoisted(() => ({
+  protocols: new Map<string, (req: Request) => Promise<Response>>()
+}))
+vi.mock('electron', () => ({
+  protocol: {
+    registerSchemesAsPrivileged: () => undefined,
+    handle: (scheme: string, fn: (req: Request) => Promise<Response>) =>
+      electron.protocols.set(scheme, fn)
+  }
+}))
+
+import { handleAssetProtocol } from '../src/main/services/asset-protocol'
+import { SVG_CHECK, SvgShow, TOO_COMPLEX_SVG, testSize } from '../src/main/media/svg-show'
+
+let h: ChatHarness
+let answer: () => Promise<TestDraw>
+let tried: { svg: string; width: number; height: number; times: number[]; limit: number }[]
+let show: SvgShow
+beforeEach(() => {
+  tried = []
+  answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
+  show = new SvgShow({
+    testDraw: (svg, width, height, times, limit) => {
+      tried.push({ svg, width, height, times, limit })
+      return answer()
+    },
+    asset: (id) => h.db.assets.get(id),
+    record: (id, svgDrawn) => void h.db.assets.put({ ...h.db.assets.get(id)!, svgDrawn })
+  })
+})
+afterEach(() => h?.close())
+
+const serve = async (url: string): Promise<Response> => {
+  handleAssetProtocol(
+    (id) => h.images.fileOf(id),
+    (id, bytes) => show.forShow(id, bytes),
+    async () => null
+  )
+  return electron.protocols.get('studio-asset')!(new Request(url))
+}
+const saveSvg = (svg: string) =>
+  h.images.save({
+    bytes: new TextEncoder().encode(svg),
+    mime: 'image/svg+xml',
+    sessionId: null,
+    messageId: null,
+    n: 1,
+    prompt: 'a drawing'
+  })
+const CIRCLE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><circle r="9"/></svg>'
+
+describe('an SVG from OpenAI’s image API', () => {
+  it('the measured freeze file is kept, whole, and never drawn live', async () => {
+    h = await chatHarness('svg-freeze', {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: false, usd: 1 } }
+    })
+    h.key.value = 'sk-fake-svg_heavy-svgsvg0001'
+    const s = h.chat.createSession()
+    await h.chat.send(
+      s.id,
+      h.draft('a logo', {
+        mode: 'direct',
+        imageModel: { provider: 'openai', model: 'gpt-image-2.6-flare' },
+        image: {
+          ...h.draft('').image,
+          size: '1024x1024',
+          quality: 'low',
+          format: 'svg',
+          count: 1,
+          extras: { moderation: 'auto', svgModel: 'gpt-6.2-sol' }
+        }
+      })
+    )
+    const a = (await h.idle(s.id)).filter((m: Message) => m.role === 'assistant').at(-1)!
+    expect(a.status).toBe('done')
+    const id = (a.items!.find((i) => i.type === 'image') as ReplyImage).assetId!
+    // Paid for: saved, all of it.
+    const file = await readFile(h.db.assets.get(id)!.path, 'utf8')
+    expect(file).toContain(FREEZE_SVG.slice(FREEZE_SVG.indexOf('<defs>')))
+    for (const at of ['', '/thumb-256', '/thumb-512']) {
+      const res = await serve(`studio-asset://${id}${at}`)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe(TOO_COMPLEX_SVG)
+    }
+    // Refused by counting: never even tried.
+    expect(tried).toHaveLength(0)
+    expect(h.db.assets.get(id)!.svgDrawn).toMatchObject({ check: SVG_CHECK, ok: false })
+    // The file is as it was.
+    expect(await readFile(h.db.assets.get(id)!.path, 'utf8')).toBe(file)
+  })
+})
+
+describe('any saved SVG', () => {
+  it('is tried once, then drawn: cleaned, at its own shape', async () => {
+    h = await chatHarness('svg-show-ok')
+    const a = await saveSvg(CIRCLE)
+    // Saved before SVGs were cleaned: what's shown is cleaned all the same.
+    await writeFile(a.path, CIRCLE.replace('<circle', '<script>alert(1)</script><circle'))
+    const first = await (await serve(`studio-asset://${a.id}`)).text()
+    expect(first).toBe(CIRCLE)
+    expect(await (await serve(`studio-asset://${a.id}/thumb-512`)).text()).toBe(CIRCLE)
+    expect(tried).toEqual([{ svg: CIRCLE, width: 1024, height: 512, times: [0], limit: 10_000 }])
+  })
+
+  it('one whose test draw doesn’t finish shows the notice, and isn’t tried again', async () => {
+    h = await chatHarness('svg-show-heavy')
+    const a = await saveSvg(CIRCLE)
+    answer = async () => ({ state: 'heavy' })
+    expect(await (await serve(`studio-asset://${a.id}`)).text()).toBe(TOO_COMPLEX_SVG)
+    expect(await (await serve(`studio-asset://${a.id}`)).text()).toBe(TOO_COMPLEX_SVG)
+    expect(tried).toHaveLength(1)
+    // Its file changed (Locate…, an outside editor): tried again.
+    await writeFile(a.path, CIRCLE.replace('r="9"', 'r="8"'))
+    answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
+    expect(await (await serve(`studio-asset://${a.id}`)).text()).toContain('r="8"')
+    expect(tried).toHaveLength(2)
+  })
+
+  it('one that couldn’t be tried isn’t shown and nothing is recorded: tried again next time', async () => {
+    h = await chatHarness('svg-show-later')
+    const a = await saveSvg(CIRCLE)
+    answer = async () => {
+      throw new Error('The app is closing.')
+    }
+    expect((await serve(`studio-asset://${a.id}`)).status).toBe(404)
+    expect(h.db.assets.get(a.id)!.svgDrawn).toBeUndefined()
+    answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
+    expect((await serve(`studio-asset://${a.id}`)).status).toBe(200)
+  })
+
+  it('an animated one is tried at three moments; asked for twice at once, it’s tried once', async () => {
+    h = await chatHarness('svg-show-anim')
+    const a = await saveSvg(
+      CIRCLE.replace('/></svg>', '><animate attributeName="r" to="1" dur="3s"/></circle></svg>')
+    )
+    await Promise.all([serve(`studio-asset://${a.id}`), serve(`studio-asset://${a.id}/thumb-256`)])
+    expect(tried.map((t) => t.times)).toEqual([[0, 1000, 2000]])
+  })
+})
+
+it('the test draw is at most 1024 px on its longest side, whatever size the SVG says', () => {
+  const at = (attrs: string) => testSize(`<svg ${attrs}></svg>`)
+  expect(at('width="90000" height="30"')).toEqual({ width: 1024, height: 1 })
+  expect(at('viewBox="0 0 1 2"')).toEqual({ width: 512, height: 1024 })
+  expect(at('')).toEqual({ width: 1024, height: 1024 })
+})

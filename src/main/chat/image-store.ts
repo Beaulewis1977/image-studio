@@ -162,6 +162,12 @@ export class ImageStore {
     return () => this.listeners.delete(fn)
   }
 
+  /** Something on an image's record changed that the window shows (1.14.0: an SVG that can't be previewed). */
+  changed(id: string): void {
+    const a = this.d.db.assets.get(id)
+    if (a) for (const fn of this.listeners) fn(a)
+  }
+
   /** Save an image now (steps 1–2), then move it into the library (step 3; never fails the save). */
   async save(img: NewImage): Promise<Asset> {
     // An SVG is kept only cleaned (no scripts, handlers or outside links): it

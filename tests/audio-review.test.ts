@@ -21,7 +21,7 @@ import { sampleGif } from '../src/main/fixtures/gif'
 import { encodePng } from '../src/main/fixtures/png'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { convertHarness, FAKE_FFMPEG, type ConvertHarness } from './convert-harness'
-import { makeTemp, removeTemp } from './helpers'
+import { makeTemp, removeTemp, drawsFine } from './helpers'
 
 const MP3 = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.alloc(400)])
 
@@ -204,9 +204,11 @@ describe('3. the phone can’t convert', () => {
   const READY = {
     status: () => ({ state: 'ready', encoders: { gif: true, webp: true, h264: true } })
   } as unknown as FfmpegTool
-  const tool = mediaTools({ convert: () => undefined as never, ffmpeg: () => READY }).find(
-    (t) => t.name === CONVERT_MEDIA
-  )!
+  const tool = mediaTools({
+    convert: () => undefined as never,
+    ffmpeg: () => READY,
+    checkSvg: drawsFine
+  }).find((t) => t.name === CONVERT_MEDIA)!
 
   it('not offered in a turn from the phone; a call from one is refused', async () => {
     expect(tool.offered({} as TurnInfo)).toBe(true)
@@ -227,7 +229,13 @@ describe('3. the phone can’t convert', () => {
     h = await chatHarness(
       'audio-phone-tools',
       {},
-      { tools: mediaTools({ convert: () => svc.current!, ffmpeg: () => ffmpeg.current! }) }
+      {
+        tools: mediaTools({
+          convert: () => svc.current!,
+          ffmpeg: () => ffmpeg.current!,
+          checkSvg: drawsFine
+        })
+      }
     )
     ffmpeg.current = new FfmpegTool({
       dataDir: h.dataDir,
@@ -347,9 +355,11 @@ describe('5. Stop ends the sound check at once', () => {
     delete v.height
     delete v.durationMs
     c.h.db.assets.put(v)
-    const tool = mediaTools({ convert: () => c!.convert, ffmpeg: () => c!.ffmpeg }).find(
-      (t) => t.name === CONVERT_MEDIA
-    )!
+    const tool = mediaTools({
+      convert: () => c!.convert,
+      ffmpeg: () => c!.ffmpeg,
+      checkSvg: drawsFine
+    }).find((t) => t.name === CONVERT_MEDIA)!
     const user = {
       id: 'u',
       role: 'user',

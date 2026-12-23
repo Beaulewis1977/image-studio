@@ -622,7 +622,13 @@ export class PhoneServer {
     }
     this.reply(req, res, 200, img.body, img.type, {
       ...sandbox,
-      'Cache-Control': kind === 'download' ? 'no-store' : 'private, max-age=3600',
+      // An SVG is asked for again each time (1.14.0): what may be shown can change.
+      'Cache-Control':
+        kind === 'download'
+          ? 'no-store'
+          : img.type === 'image/svg+xml'
+            ? 'no-cache'
+            : 'private, max-age=3600',
       ...(kind === 'download'
         ? // A fixed name: an image's own name never goes into a header (the phone names the file itself).
           {

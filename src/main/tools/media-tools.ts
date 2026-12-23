@@ -30,6 +30,7 @@ import { imageHandles } from '../chat/context'
 import type { ConvertService } from '../media/convert'
 import type { FfmpegTool } from '../media/ffmpeg-tool'
 import { sanitizeSvg, svgAnimation } from '../media/svg-safe'
+import type { SvgVerdict } from '../media/svg-show'
 import type { AnyTool } from './registry'
 import type { Rejected, ToolCallCtx, ToolPlugin } from './types'
 
@@ -60,6 +61,8 @@ const FORMATS = Object.keys(OUTPUTS) as OutputFormat[]
 export interface MediaToolDeps {
   convert: () => ConvertService
   ffmpeg: () => FfmpegTool
+  /** May this cleaned SVG be drawn live (1.14.0)? Throws when it couldn't be tried. */
+  checkSvg: (svg: string) => Promise<SvgVerdict>
 }
 
 const refused = (note: string): Rejected => ({ ok: false, status: 'refused', note, tell: note })
@@ -70,6 +73,16 @@ function byHandle(ctx: ToolCallCtx): Map<string, string> {
   const out = new Map<string, string>()
   for (const [id, h] of imageHandles(ctx.messages, ctx.user?.id)) out.set(h, id)
   return out
+}
+
+/**
+ * Why a cleaned SVG the chat model wrote is too heavy to show (1.14.0), or
+ * null. One that couldn't be tried (the app is closing) is kept: it was paid
+ * for, and it's tried again before it's ever shown.
+ */
+async function tooHeavy(d: MediaToolDeps, svg: string): Promise<string | null> {
+  const v = await d.checkSvg(svg).catch(() => null)
+  return v?.state === 'heavy' ? `The SVG is too complex to show: ${v.why}. Make it simpler.` : null
 }
 
 type ConvertArgs = Record<string, unknown>
@@ -335,7 +348,9 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
   }
 }
 
-function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string | null }> {
+function animateSvg(
+  d: MediaToolDeps
+): ToolPlugin<{ svg: string; name: string; sourceId: string | null }> {
   return {
     name: ANIMATE_SVG,
     source: { kind: 'app' },
@@ -361,6 +376,8 @@ function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string 
       if (!safe) return failed('That isn’t an SVG the app can read (it needs an <svg> root).')
       if (!svgAnimation(safe.svg).animated)
         return failed('The SVG has no animation (CSS @keyframes or SMIL elements).')
+      const heavy = await tooHeavy(d, safe.svg)
+      if (heavy) return failed(heavy)
       const name =
         (typeof a.name === 'string' ? a.name.replace(/\s+/g, ' ').trim().slice(0, 60) : '') ||
         'Animated SVG'
@@ -412,5 +429,5 @@ function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string 
 
 /** The chat's media tools (registered after the image tools). */
 export function mediaTools(d: MediaToolDeps): AnyTool[] {
-  return [convertMedia(d), animateSvg()]
+  return [convertMedia(d), animateSvg(d)]
 }

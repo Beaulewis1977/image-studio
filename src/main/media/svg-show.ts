@@ -1,0 +1,104 @@
+// Which SVGs may be drawn live (1.14.0): in the app's window and on the
+// phone. An SVG is drawn there only once it's under the drawing limits
+// (svg-limits.ts) and a test draw in a hidden window of its own finished in
+// time. Any other is kept exactly as it is, but shows "Too complex to
+// preview" in its place, so no SVG can freeze the app: one a chat model just
+// wrote, one from OpenAI's image API, or one saved years ago.
+//
+// What the test found is kept on the image's record with the hash of what was
+// drawn, so each SVG is tried once (again if its file or the limits change).
+
+import { createHash } from 'node:crypto'
+import type { Asset, SvgDrawn } from '@shared/entities'
+import { log } from '../core/logger'
+import { svgProblem } from './svg-limits'
+import { sanitizeSvg, svgAnimation, svgSize } from './svg-safe'
+import type { TestDraw } from './svg-tiles'
+
+/** Raised when the limits or the test change: every SVG is then tried again. */
+export const SVG_CHECK = 1
+/** A test draw longer than this is too heavy (its process is ended). */
+export const TEST_DRAW_MS = 10_000
+/** The test draw's longest side. */
+export const TEST_DRAW_PX = 1024
+
+export interface SvgShowDeps {
+  testDraw(
+    svg: string,
+    width: number,
+    height: number,
+    timesMs: number[],
+    limitMs: number
+  ): Promise<TestDraw>
+  asset(id: string): Asset | undefined
+  /** Keep what the test found on the image's record. */
+  record(id: string, drawn: SvgDrawn): void
+}
+
+/** What the check of one cleaned SVG found. `why`: too heavy, in a few words. */
+export type SvgVerdict = { state: 'ok'; png?: Uint8Array } | { state: 'heavy'; why: string }
+
+/** The test draw's size: the SVG's own shape, its longest side TEST_DRAW_PX. */
+export function testSize(svg: string): { width: number; height: number } {
+  const own = svgSize(svg) ?? { width: 1, height: 1 }
+  const k = TEST_DRAW_PX / Math.max(own.width, own.height)
+  const px = (n: number): number => Math.min(TEST_DRAW_PX, Math.max(1, Math.round(n * k)))
+  return { width: px(own.width), height: px(own.height) }
+}
+
+export class SvgShow {
+  /** Checks under way, by hash: one SVG asked for in several places is tried once. */
+  private readonly running = new Map<string, Promise<SvgVerdict>>()
+
+  constructor(private readonly d: SvgShowDeps) {}
+
+  /** Check a cleaned SVG. Throws when it couldn't be tried (never "ok" then). */
+  check(svg: string): Promise<SvgVerdict> {
+    const key = hashOf(svg)
+    const had = this.running.get(key)
+    if (had) return had
+    const p = this.tryIt(svg).finally(() => this.running.delete(key))
+    this.running.set(key, p)
+    return p
+  }
+
+  private async tryIt(svg: string): Promise<SvgVerdict> {
+    const why = svgProblem(svg)
+    if (why) return { state: 'heavy', why }
+    const { width, height } = testSize(svg)
+    const a = svgAnimation(svg)
+    const length = a.durationMs ?? 1000
+    const times = a.animated ? [0, Math.round(length / 3), Math.round((length * 2) / 3)] : [0]
+    const r = await this.d.testDraw(svg, width, height, times, TEST_DRAW_MS)
+    if (r.state === 'heavy') return { state: 'heavy', why: 'it takes too long to draw' }
+    // One a browser can't read draws nothing: harmless.
+    return r.state === 'ok' ? { state: 'ok', png: r.png } : { state: 'ok' }
+  }
+
+  /**
+   * What to draw for a saved SVG: its cleaned text, or the app's own "Too
+   * complex to preview" picture. Throws when it couldn't be tried yet.
+   */
+  async forShow(id: string, bytes: Uint8Array): Promise<string> {
+    const safe = sanitizeSvg(bytes)
+    // Not an SVG at all: an empty picture, as a browser would show.
+    if (!safe) return EMPTY
+    const sha256 = hashOf(safe.svg)
+    const had = this.d.asset(id)?.svgDrawn
+    if (had?.check === SVG_CHECK && had.sha256 === sha256)
+      return had.ok ? safe.svg : TOO_COMPLEX_SVG
+    const v = await this.check(safe.svg)
+    const ok = v.state === 'ok'
+    if (!ok) log.info(`An SVG isn't drawn live: ${v.why}`)
+    this.d.record(id, { check: SVG_CHECK, sha256, ok })
+    return ok ? safe.svg : TOO_COMPLEX_SVG
+  }
+}
+
+const hashOf = (svg: string): string => createHash('sha256').update(svg).digest('hex')
+
+const EMPTY = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+
+/** Shown in the place of an SVG that's too complex to draw (a small picture of the app's own). */
+export const TOO_COMPLEX_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320"><rect width="480" height="320" fill="#8883"/><text x="240" y="166" font-family="Segoe UI, system-ui, sans-serif" font-size="22" text-anchor="middle" fill="#888">Too complex to preview</text></svg>'

@@ -55,6 +55,15 @@ export function frameTimes(durationMs: number, fps: number): number[] {
   return Array.from({ length: n }, (_, i) => Math.round((i * 1000) / fps))
 }
 
+/** What a test draw of an SVG came to (1.14.0). */
+export type TestDraw =
+  /** Drawn in time: its picture (a PNG). */
+  | { state: 'ok'; png: Uint8Array }
+  /** Not drawn in time, or its process failed. */
+  | { state: 'heavy' }
+  /** Not an SVG a browser reads (it shows nothing). */
+  | { state: 'unreadable' }
+
 /** Renders an SVG's frames to PNG files (the hidden window; a fake in tests). */
 export interface SvgFrameRenderer {
   /**

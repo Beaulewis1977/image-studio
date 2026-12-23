@@ -2,6 +2,7 @@
 // by name only where the model takes that, and a reply that made no edit says
 // so. And Animate SVG with a Claude model.
 
+import { drawsFine } from './helpers'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -141,7 +142,8 @@ describe('Animate SVG', () => {
       {
         anthropic: true,
         tools: mediaTools({
-          ffmpeg: () => ({ status: () => ({ state: 'none' }) })
+          ffmpeg: () => ({ status: () => ({ state: 'none' }) }),
+          checkSvg: drawsFine
         } as unknown as MediaToolDeps)
       }
     )
@@ -168,7 +170,8 @@ describe('Animate SVG', () => {
       {
         anthropic: true,
         tools: mediaTools({
-          ffmpeg: () => ({ status: () => ({ state: 'none' }) })
+          ffmpeg: () => ({ status: () => ({ state: 'none' }) }),
+          checkSvg: drawsFine
         } as unknown as MediaToolDeps)
       }
     )

@@ -143,6 +143,7 @@ import { mediaTools } from './tools/media-tools'
 import { fileTools } from './tools/file-tools'
 import { FilePreviews } from './files/ai-previews'
 import { forDownload } from './media/svg-safe'
+import { SvgShow } from './media/svg-show'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -599,7 +600,11 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // conversion service is made below; the tools only use it when called.
     // The file tools (Phase 12b) likewise: file access is set up below.
     tools: [
-      ...mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
+      ...mediaTools({
+        convert: () => convert,
+        ffmpeg: () => ffmpeg,
+        checkSvg: (svg) => svgShow.check(svg)
+      }),
       ...fileTools({
         folders: () => fileAccess.folders,
         explorer: () => fileAccess.explorer,
@@ -643,6 +648,19 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   await ffmpeg.load()
   // SVGs are drawn by a hidden, sandboxed, offscreen window (Phase 7b).
   const svgRender = new SvgRenderWindow(join(__dirname, '../preload'))
+  // Which SVGs may be drawn live (1.14.0): tried first in a hidden window of its own.
+  const svgTest = new SvgRenderWindow(join(__dirname, '../preload'), 'svg-test')
+  const svgShow = new SvgShow({
+    testDraw: (...a) => svgTest.testDraw(...a),
+    asset: (id) => db.assets.get(id),
+    record: (id, svgDrawn) => {
+      const a = db.assets.get(id)
+      if (!a) return
+      db.assets.put({ ...a, svgDrawn })
+      // A card or the details showing it hears that it can't be previewed.
+      if (!svgDrawn.ok) images.changed(id)
+    }
+  })
   const convert = new ConvertService({
     dataDir,
     db,
@@ -752,6 +770,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   })
   handleAssetProtocol(
     (id) => images.fileOf(id),
+    (id, bytes) => svgShow.forShow(id, bytes),
     (id, size) => thumbs.get(id, size)
   )
 
@@ -1036,6 +1055,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // phone's image screen always asks for a thumbnail). Anything else: none.
     if (thumb && !isSvg(f)) return undefined
     const raw = await readFile(f.path).catch(() => null)
+    // An SVG the phone shows: only one that may be drawn live, as on the PC
+    // (1.14.0); Save to phone still gets the file itself.
+    if (raw && isSvg(f) && kind !== 'download') {
+      const svg = await svgShow.forShow(id, raw).catch(() => undefined)
+      return svg ? { body: Buffer.from(svg), type: 'image/svg+xml' } : undefined
+    }
     // An SVG goes cleaned (older ones weren't when saved): like a PC export.
     const body = raw ? forDownload(raw, f.mime) : null
     return body
@@ -1289,6 +1314,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         images.stop()
         thumbWorker.close()
         svgRender.close()
+        svgTest.close()
         await Promise.all([
           settings.flush(),
           secrets.flush(),
@@ -1365,7 +1391,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // windows close too and the app quits (neither may keep it running).
     tieToMainWindow(
       win,
-      [thumbWorker, svgRender],
+      [thumbWorker, svgRender, svgTest],
       () => app.quit(),
       (m) => log.warn(m)
     )

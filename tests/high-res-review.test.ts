@@ -636,6 +636,7 @@ describe('a thumbnail address never serves the full file (P2 9)', () => {
       await writeFile(files.png.path, 'a huge picture')
       handleAssetProtocol(
         async (id) => files[id] ?? null,
+        async (_id, bytes) => new TextDecoder().decode(bytes),
         async () => null
       )
       const serve = electron.protocols.get('studio-asset')!
