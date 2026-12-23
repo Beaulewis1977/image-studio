@@ -508,6 +508,12 @@ const svgLength = (v: string | undefined): number | null => {
  * null when it says neither (then it's drawn square).
  */
 export function svgSize(svg: string): { width: number; height: number } | null {
+  const b = svgBox(svg)
+  return b && { width: Math.max(1, Math.round(b.width)), height: Math.max(1, Math.round(b.height)) }
+}
+
+/** The same, not rounded: its exact shape (a 2.5 × 3.5 viewBox; 1.14.0). */
+export function svgBox(svg: string): { width: number; height: number } | null {
   const tag = rootTag(svg)
   if (!tag) return null
   const attr = (n: string): string | undefined =>
@@ -523,13 +529,19 @@ export function svgSize(svg: string): { width: number; height: number } | null {
     .map(Number)
   const vw = vb.length === 4 && vb[2] > 0 ? vb[2] : null
   const vh = vb.length === 4 && vb[3] > 0 ? vb[3] : null
-  if (w && h) return { width: Math.round(w), height: Math.round(h) }
+  if (w && h) return { width: w, height: h }
   if (vw && vh) {
-    if (w) return { width: Math.round(w), height: Math.round((w * vh) / vw) }
-    if (h) return { width: Math.round((h * vw) / vh), height: Math.round(h) }
-    return { width: Math.round(vw), height: Math.round(vh) }
+    if (w) return { width: w, height: (w * vh) / vw }
+    if (h) return { width: (h * vw) / vh, height: h }
+    return { width: vw, height: vh }
   }
   return null
+}
+
+/** The record's fields for an SVG that moves (1.14.0): it can be paused, and starts paused with reduce motion on. */
+export function svgMoves(svg: string): { animated?: true; durationMs?: number } {
+  const a = svgAnimation(svg)
+  return a.animated ? { animated: true, ...(a.durationMs ? { durationMs: a.durationMs } : {}) } : {}
 }
 
 const toMs = (n: string, unit: string): number =>

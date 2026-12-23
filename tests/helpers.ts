@@ -38,3 +38,6 @@ export function testKeyBox(opts: { available?: boolean } = {}): KeyBox & { calls
   }
   return box
 }
+
+/** The SVG check of a tool test that isn't about it: every SVG draws in time (1.14.0). */
+export const drawsFine = async (): Promise<{ state: 'ok' }> => ({ state: 'ok' })

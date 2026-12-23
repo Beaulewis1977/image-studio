@@ -37,7 +37,7 @@ const calls = async (page: Page, name: string): Promise<unknown[][]> =>
 const side = (page: Page) => page.locator('[data-main-sidebar]')
 
 describe('Settings → Skills', () => {
-  it('lists the 12 built-in skills; turn off, view, new (checked), duplicate, Trash', async ({
+  it('lists the 13 built-in skills; turn off, view, new (checked), duplicate, Trash', async ({
     skip
   }) => {
     if (!h?.browser) return skip(unavailableReason)
@@ -47,7 +47,7 @@ describe('Settings → Skills', () => {
       await settingsArrived(page)
       const list = page.locator('[data-skills-settings]')
       await list.waitFor()
-      await expect.poll(() => list.locator('[data-skill]').count()).toBe(12)
+      await expect.poll(() => list.locator('[data-skill]').count()).toBe(13)
       // Turn one off.
       await list.getByRole('checkbox', { name: 'Use exact-text' }).click()
       await expect.poll(() => calls(page, 'setSkillEnabled')).toEqual([['exact-text', false]])

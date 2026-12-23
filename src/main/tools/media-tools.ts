@@ -29,7 +29,8 @@ import { ProviderError } from '../providers/types'
 import { imageHandles } from '../chat/context'
 import type { ConvertService } from '../media/convert'
 import type { FfmpegTool } from '../media/ffmpeg-tool'
-import { sanitizeSvg, svgAnimation } from '../media/svg-safe'
+import { sanitizeSvg, svgAnimation, type SafeSvg } from '../media/svg-safe'
+import type { SvgVerdict } from '../media/svg-show'
 import type { AnyTool } from './registry'
 import type { Rejected, ToolCallCtx, ToolPlugin } from './types'
 
@@ -60,6 +61,8 @@ const FORMATS = Object.keys(OUTPUTS) as OutputFormat[]
 export interface MediaToolDeps {
   convert: () => ConvertService
   ffmpeg: () => FfmpegTool
+  /** May this cleaned SVG be drawn live (1.14.0)? Throws when it couldn't be tried. */
+  checkSvg: (svg: string) => Promise<SvgVerdict>
 }
 
 const refused = (note: string): Rejected => ({ ok: false, status: 'refused', note, tell: note })
@@ -71,6 +74,42 @@ function byHandle(ctx: ToolCallCtx): Map<string, string> {
   for (const [id, h] of imageHandles(ctx.messages, ctx.user?.id)) out.set(h, id)
   return out
 }
+
+/**
+ * An SVG the chat model wrote (1.14.0), cleaned and checked: not too large,
+ * and not too heavy to show; or why not. One that couldn't be tried (the app
+ * is closing) is kept: it was paid for, and it's tried again before it's ever
+ * shown.
+ */
+export async function checkWritten(
+  d: Pick<MediaToolDeps, 'checkSvg'>,
+  svg: unknown,
+  maxBytes: number
+): Promise<SafeSvg | { problem: string }> {
+  if (typeof svg !== 'string' || !svg.trim()) return { problem: 'The SVG was empty.' }
+  if (Buffer.byteLength(svg) > maxBytes)
+    return { problem: `The SVG is over ${maxBytes / 1024} KB: make it simpler.` }
+  const safe = sanitizeSvg(svg)
+  if (!safe) return { problem: 'That isn’t an SVG the app can read (it needs an <svg> root).' }
+  // Cleaned it can be longer (escapes): it must still fit to be sent back later.
+  if (Buffer.byteLength(safe.svg) > maxBytes)
+    return { problem: `The SVG is over ${maxBytes / 1024} KB: make it simpler.` }
+  const v = await d.checkSvg(safe.svg).catch(() => null)
+  return v?.state === 'heavy'
+    ? { problem: `The SVG is too complex to show: ${v.why}. Make it simpler.` }
+    : safe
+}
+
+/** "Sun (3 KB) · removed: <script> · text-model cost only…", for a written SVG's card. */
+export function writtenSummary(name: string, safe: SafeSvg): string {
+  const kb = Math.max(1, Math.round(Buffer.byteLength(safe.svg) / 1024))
+  const removed = safe.removed.length ? ` · removed: ${safe.removed.join(', ')}` : ''
+  return `${name} (${kb} KB)${removed} · text-model cost only, counted on this reply`
+}
+
+/** The short name the chat model gave a written SVG. */
+export const writtenName = (v: unknown, fallback: string): string =>
+  (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 60) : '') || fallback
 
 type ConvertArgs = Record<string, unknown>
 
@@ -335,13 +374,16 @@ function convertMedia(d: MediaToolDeps): ToolPlugin<Record<string, unknown>> {
   }
 }
 
-function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string | null }> {
+function animateSvg(
+  d: MediaToolDeps
+): ToolPlugin<{ svg: string; name: string; sourceId: string | null }> {
   return {
     name: ANIMATE_SVG,
     source: { kind: 'app' },
     risk: 'change',
     approval: 'never',
     card: { label: 'Animated SVG', icon: 'sparkles' },
+    longInput: true,
     // Only for a message sent as "Animate SVG" (its worst case was counted then).
     offered: (turn) => !!turn.animate,
     description: () =>
@@ -353,24 +395,15 @@ function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string 
       }),
     async check(raw, ctx) {
       const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-      const svg = typeof a.svg === 'string' ? a.svg : ''
-      if (!svg.trim()) return failed('The SVG was empty.')
-      if (Buffer.byteLength(svg) > ANIMATE_MAX_SVG_BYTES)
-        return failed(`The SVG is over ${ANIMATE_MAX_SVG_BYTES / 1024} KB: make it simpler.`)
-      const safe = sanitizeSvg(svg)
-      if (!safe) return failed('That isn’t an SVG the app can read (it needs an <svg> root).')
+      const safe = await checkWritten(d, a.svg, ANIMATE_MAX_SVG_BYTES)
+      if ('problem' in safe) return failed(safe.problem)
       if (!svgAnimation(safe.svg).animated)
         return failed('The SVG has no animation (CSS @keyframes or SMIL elements).')
-      const name =
-        (typeof a.name === 'string' ? a.name.replace(/\s+/g, ' ').trim().slice(0, 60) : '') ||
-        'Animated SVG'
-      const removed = safe.removed.length ? ` · removed: ${safe.removed.join(', ')}` : ''
+      const name = writtenName(a.name, 'Animated SVG')
       return {
         ok: true,
         args: { svg: safe.svg, name, sourceId: ctx.user?.animate?.sourceId ?? null },
-        card: {
-          summary: `${name} (${Math.max(1, Math.round(Buffer.byteLength(safe.svg) / 1024))} KB)${removed} · text-model cost only, counted on this reply`
-        }
+        card: { summary: writtenSummary(name, safe) }
       }
     },
     estimate: () => ({ estimate: FREE }),
@@ -412,5 +445,5 @@ function animateSvg(): ToolPlugin<{ svg: string; name: string; sourceId: string 
 
 /** The chat's media tools (registered after the image tools). */
 export function mediaTools(d: MediaToolDeps): AnyTool[] {
-  return [convertMedia(d), animateSvg()]
+  return [convertMedia(d), animateSvg(d)]
 }

@@ -117,6 +117,11 @@ export interface ToolDef {
   name: string
   description: string
   parameters: Record<string, unknown>
+  /**
+   * Its arguments can be very long (a whole SVG; 1.14.0): a provider that
+   * holds a long argument back until it's finished is asked to stream it.
+   */
+  longInput?: boolean
 }
 
 /** Image options after the session → project → global defaults and the model's limits. */

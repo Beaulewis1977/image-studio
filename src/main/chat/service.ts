@@ -37,6 +37,9 @@ import type {
 } from '@shared/chat'
 import {
   ANIMATE_OUTPUT_TOKENS,
+  DRAW_OUTPUT_TOKENS,
+  drawsCode,
+  SVG_TOOLS,
   dropWorkingNotes,
   layerOptions,
   mergeOverrides,
@@ -176,6 +179,7 @@ import {
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
+import { currentDrawing, drawGuidance } from '../tools/draw-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
 import { sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
@@ -314,7 +318,8 @@ function draftOf(m: Message): Draft {
     ...(m.helper ? { helper: true } : {}),
     ...(m.helperLayer ? { helperLayer: m.helperLayer } : {}),
     ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
-    ...(m.animate ? { animate: m.animate } : {})
+    ...(m.animate ? { animate: m.animate } : {}),
+    ...(m.drawFrom ? { drawFrom: m.drawFrom } : {})
   }
 }
 
@@ -367,7 +372,9 @@ export const FILES_CHANGED =
 const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits: LIMITS_STOPPED,
   charged: CHARGED_STOPPED,
-  files: FILES_CHANGED
+  files: FILES_CHANGED,
+  // The drawing is there: nothing to say.
+  drawn: ''
 }
 
 /**
@@ -1303,10 +1310,12 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
+    // A code drawing (1.14.0): the chat model draws; no image path at all.
+    const draw = drawsCode(send) && !animate
     // General mode (Phase 11): a text chat, no image path and no tools.
     const mode =
       resumeMode ??
-      (send.mode === 'general'
+      (send.mode === 'general' || draw
         ? 'none'
         : forced
           ? 'tools'
@@ -1321,6 +1330,7 @@ export class ChatService {
       imageInfo,
       videoInfo,
       ...(animate ? { animate: true } : {}),
+      ...(draw ? { draw: true } : {}),
       ...(phone ? { phone: true } : {}),
       ...(helper ? { helper: true } : {}),
       ...(recovered ? { recovered: true } : {}),
@@ -1358,12 +1368,14 @@ export class ChatService {
     if (send.mode === 'direct') return { turn, inUse: [], listed: [], canLoad: false, chars: 0 }
     const pick = pickSkills(
       this.skills.enabledNames(),
-      {
-        layered: layeredEdit,
-        background: send.image.background,
-        format: send.image.format,
-        images: attachments?.length ?? 0
-      },
+      turn.draw
+        ? { layered: false, images: 0, draw: true }
+        : {
+            layered: layeredEdit,
+            background: send.image.background,
+            format: send.image.format,
+            images: attachments?.length ?? 0
+          },
       send.skills ?? []
     )
     const inUse = pick.inUse.flatMap((u) => {
@@ -1509,7 +1521,8 @@ export class ChatService {
       ]
     }
     const out: UsedModel[] = [{ ref: send.chatModel, use: 'chat' }]
-    if (send.mode === 'general') return out
+    // A code drawing uses the chat model alone (a hidden image model doesn't stop it).
+    if (send.mode === 'general' || drawsCode(send)) return out
     out.push({ ref: send.imageModel, use: 'image' }, ...this.namedByOptions(send, [false, true]))
     const turn = this.turnFor(send, !!layered(m))
     for (const t of this.tools.offered(turn)) {
@@ -1619,6 +1632,7 @@ export class ChatService {
     let cost: Cost
     let includesImage = false
     let animateProblem: string | undefined
+    let drawStop: string | undefined
     let video: { bound: Cost; label: string; clip: string; problem: string | null } | undefined
     // A Direct clip's options as fitted (its length and resolution): part of its card's fingerprint.
     let fitted: VideoOptions | null = null
@@ -1660,9 +1674,12 @@ export class ChatService {
         attachments,
         layeredDraft
       )
-      const turn = sk.turn
+      // A code drawing: the drawing it changes goes in the request as text.
+      const from = sk.turn.draw ? await this.drawSource(log, draft) : null
+      if (from?.stop) drawStop = from.problem
+      const turn = from?.source ? { ...sk.turn, drawFrom: from.source } : sk.turn
       // "Animate SVG": the SVG goes in the request as text, so it counts.
-      const source = draft.animate ? await this.animateSource(draft.animate.sourceId) : null
+      const source = draft.animate ? await this.svgSource(draft.animate.sourceId) : null
       if (source && 'problem' in source) animateProblem = source.problem
       const fz = fileSize(files)
       const est = this.chatLines(
@@ -1680,12 +1697,14 @@ export class ChatService {
           (draft.helper
             ? this.helperText(send, attachments, draft.helperLayer, sk.inUse.length > 0).length
             : 0) +
-          (source && 'svg' in source ? source.svg.length : 0),
+          (source && 'svg' in source ? source.svg.length : 0) +
+          (from?.source ? currentDrawing(from.source).length : 0),
         ctx.images + attachments.length,
         fz
       )
       atMost = est.atMost
-      const chatLines = est.lines && draft.animate ? animateWorst(est.lines) : est.lines
+      const most = this.svgTokens(send, !!draft.animate)
+      const chatLines = est.lines && most ? svgWorst(est.lines, most) : est.lines
       cost = chatLines
         ? costOf(chatLines, this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
@@ -1693,6 +1712,7 @@ export class ChatService {
       // app's tool won't make one, so it isn't counted against the cap either.
       if (
         send.mode === 'chat' &&
+        !turn.draw &&
         imageInfo?.image &&
         !refusedFormat(send.image, imageInfo.image, imageInfo.label) &&
         (chatInfo?.chat?.functionTools || chatInfo?.chat?.nativeImageTool)
@@ -1759,7 +1779,7 @@ export class ChatService {
           ? `Direct: ${imageInfo?.label ?? send.imageModel.model}`
           : send.mode === 'general'
             ? `General: ${chatInfo?.label ?? send.chatModel.model}`
-            : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${imageInfo?.label ?? send.imageModel.model}`,
+            : `Chat: ${chatInfo?.label ?? send.chatModel.model} · Create: ${drawsCode(send) ? CODE_DRAWING : (imageInfo?.label ?? send.imageModel.model)}`,
       ...(includesImage ? { includesImage: true } : {}),
       ...(draft.animate && send.mode === 'chat'
         ? {
@@ -1777,7 +1797,9 @@ export class ChatService {
           ? { inputProblem: planBlocker(plan)! }
           : animateProblem && send.mode === 'chat'
             ? { inputProblem: animateProblem }
-            : {}),
+            : (this.drawProblem(draft) ?? drawStop)
+              ? { inputProblem: (this.drawProblem(draft) ?? drawStop)! }
+              : {}),
       ...(settings.spending.dailyCap.enabled
         ? { today: { usd: today.spent, capUsd: settings.spending.dailyCap.usd } }
         : {})
@@ -2100,6 +2122,31 @@ export class ChatService {
       const blocker = planBlocker(this.plan(draft, draft.attachments))
       if (blocker) throw new Error(blocker)
     }
+    const cant = this.drawProblem(draft)
+    if (cant) throw new Error(cant)
+  }
+
+  /** Why a code drawing can't be sent as it is (null: it can, or it isn't one). */
+  private drawProblem(draft: Draft): string | null {
+    if (!drawsCode(draft) || draft.animate) return null
+    const info = this.d.registry.model(draft.chatModel)
+    if (!info?.chat?.functionTools)
+      return `${info?.label ?? draft.chatModel.model} can’t use the app’s tools, so it can’t draw with code: pick another chat model.`
+    if (draft.attachments?.some((a) => a.maskId || a.markupId))
+      return 'A painted mask or markup needs an image model: pick one in Create, or remove it to draw with code.'
+    return null
+  }
+
+  /**
+   * The most output tokens a message that writes an SVG may use in one
+   * request: "Animate SVG", or a code drawing (1.14.0; never more than its
+   * model can make). Undefined: it writes none.
+   */
+  private svgTokens(send: SendOptions, animate: boolean): number | undefined {
+    if (animate) return ANIMATE_OUTPUT_TOKENS
+    if (!drawsCode(send)) return undefined
+    const own = this.d.registry.model(send.chatModel)?.chat?.maxOutputTokens
+    return Math.min(DRAW_OUTPUT_TOKENS, own ?? DRAW_OUTPUT_TOKENS)
   }
 
   /** Send a message: now if the chat is free, or into the queue while a reply is under way. */
@@ -2117,6 +2164,7 @@ export class ChatService {
       action,
       preset,
       animate,
+      drawFrom,
       fileName: rawName,
       helper,
       helperLayer,
@@ -2133,6 +2181,11 @@ export class ChatService {
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
     const fp = this.fileProblem(send, fileIds, chatFiles(rt.log.list()))
     if (fp) throw new Error(fp)
+    // The drawing you picked to change (1.14.0): one of this chat's.
+    if (drawFrom && drawsCode(send)) {
+      const from = await this.drawSource(rt.log.list(), draft)
+      if (from.stop) throw new Error(from.problem)
+    }
     const files = this.draftFiles(fileIds)
     const plan = attachments?.length ? this.plan(send, attachments) : undefined
     // Each attachment records what its copy changed (from the copy itself), so
@@ -2182,6 +2235,7 @@ export class ChatService {
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
+      ...(drawFrom && drawsCode(send) && !animate ? { drawFrom } : {}),
       ...(fileName ? { fileName } : {}),
       ...(helper ? { helper: true as const } : {}),
       ...(helper && helperLayer ? { helperLayer } : {}),
@@ -2922,7 +2976,8 @@ export class ChatService {
     native: boolean,
     opts: ImageOptions,
     inputs: ImageDims[] = [],
-    animate = false
+    /** It writes an SVG: the most output tokens it may use (svgTokens). */
+    most?: number
   ): Cost {
     const size = requestSize(req)
     const perToken = this.d.registry.get(send.chatModel.provider)?.estimate.charsPerToken ?? 4
@@ -2943,8 +2998,8 @@ export class ChatService {
       ? linesFor(requestSize({ ...req, context: req.context.slice(has.from) }), has.tokens)
       : null
     const raw = usd(chained) > usd(whole) ? chained : whole
-    // "Animate SVG": the whole SVG may come back as output tokens (its worst case).
-    const lines = raw && animate ? animateWorst(raw) : raw
+    // It writes an SVG: all of it may come back as output tokens (its worst case).
+    const lines = raw && most ? svgWorst(raw, most) : raw
     let cost: Cost = lines
       ? costOf(lines, this.d.registry.prices(), true)
       : { lines: [], usd: 0, unknown: true, estimated: true }
@@ -2970,7 +3025,7 @@ export class ChatService {
     const worst = (ref: ModelRef): number | null => {
       const lines = this.d.registry.get(ref.provider)?.estimate.chat?.(ref.model, 0, 0)
       if (!lines) return null
-      const c = costOf(animateWorst(lines), this.d.registry.prices(), true)
+      const c = costOf(svgWorst(lines, ANIMATE_OUTPUT_TOKENS), this.d.registry.prices(), true)
       return c.unknown ? null : c.usd
     }
     const mine = worst(send.chatModel)
@@ -2997,19 +3052,56 @@ export class ChatService {
    * a description), or why it can't be sent: never dropped silently (the
    * result would claim it as its parent; review of PR #20).
    */
-  private async animateSource(id: string | null): Promise<{ svg: string } | { problem: string }> {
+  private async svgSource(
+    id: string | null,
+    what: 'animate' | 'change' = 'animate'
+  ): Promise<{ svg: string } | { problem: string }> {
     if (!id) return { svg: '' }
     const name = this.d.db.assets.get(id)?.name
     const b = await this.d.images.bytesOf(id).catch(() => null)
     if (!b)
-      return { problem: 'The SVG to animate isn’t there any more (or its drive isn’t connected).' }
+      return { problem: `The SVG to ${what} isn’t there any more (or its drive isn’t connected).` }
     const safe = /svg/i.test(b.mime) ? sanitizeSvg(b.bytes) : null
     if (!safe) return { problem: `“${name ?? 'That image'}” isn’t an SVG the app can read.` }
     if (Buffer.byteLength(safe.svg) > ANIMATE_SOURCE_MAX)
       return {
-        problem: `“${name ?? 'That SVG'}” is over ${ANIMATE_SOURCE_MAX / 1024} KB after cleaning, too large to send: pick a simpler one, or animate from a description.`
+        problem: `“${name ?? 'That SVG'}” is over ${ANIMATE_SOURCE_MAX / 1024} KB after cleaning, too large to send: pick a simpler one, or ${what === 'animate' ? 'animate' : 'draw a new one'} from a description.`
       }
     return { svg: safe.svg }
+  }
+
+  /**
+   * The drawing a code drawing changes (1.14.0): the one you picked, else the
+   * newest SVG in the chat before the message. Its cleaned code goes with the
+   * message. `problem`: why it can't be sent; `stop`: you picked it, so
+   * nothing is sent without it.
+   */
+  private async drawSource(
+    messages: Message[],
+    m: Pick<Message, 'attachments' | 'drawFrom'> & { id?: string }
+  ): Promise<{
+    source?: NonNullable<TurnInfo['drawFrom']>
+    problem?: string
+    handle?: string
+    stop?: boolean
+  }> {
+    // Only what was in the chat before it (a message being worked out isn't there yet).
+    const at = m.id ? messages.findIndex((x) => x.id === m.id) : -1
+    const draft = { id: '(draft)', role: 'user', status: 'queued', attachments: m.attachments }
+    const [list, upTo] =
+      at >= 0 ? [messages.slice(0, at + 1), m.id!] : [[...messages, draft as Message], draft.id]
+    const svgs = [...imageHandles(list, upTo)].filter(([id]) =>
+      /svg/i.test(this.d.db.assets.get(id)?.mime ?? '')
+    )
+    const found = m.drawFrom ? svgs.find(([id]) => id === m.drawFrom) : svgs.at(-1)
+    const stop = !!m.drawFrom
+    if (!found)
+      return stop ? { stop, problem: 'The drawing to change isn’t in this chat any more.' } : {}
+    const [assetId, handle] = found
+    const r = await this.svgSource(assetId, 'change')
+    if ('problem' in r) return { problem: r.problem, handle, stop }
+    const name = this.d.db.assets.get(assetId)?.name ?? 'Drawing'
+    return { source: { assetId, handle, name, svg: r.svg } }
   }
 
   private capError(block: ConfirmNeed): ProviderError {
@@ -3662,12 +3754,21 @@ export class ChatService {
       user.attachments,
       !!layered(user) || !!user.helperLayer
     )
-    const turn = sk.turn
+    // A code drawing: the drawing it changes, with the code the chat model gets.
+    // One you picked that can't go stops a new request; a request picked up
+    // after a restart goes on without it (as for "Animate SVG" below).
+    const from = sk.turn.draw ? await this.drawSource(rt.log.list(), user) : {}
+    if (from.stop && !resume)
+      throw new ProviderError(
+        appError('bad_request', 'The drawing can’t be changed', from.problem!),
+        'no'
+      )
+    const turn = from.source ? { ...sk.turn, drawFrom: from.source } : sk.turn
     // "Animate SVG": the SVG to animate, as its cleaned text (an SVG can't go as an image).
     // A new request is refused when its source can't go. One already sent (picked
     // up after a restart) is never stopped by it: it's read back and settled, and
     // a later step goes on without the source's text (review of PR #20).
-    const source = user.animate ? await this.animateSource(user.animate.sourceId) : { svg: '' }
+    const source = user.animate ? await this.svgSource(user.animate.sourceId) : { svg: '' }
     if ('problem' in source && !resume)
       throw new ProviderError(
         appError('bad_request', 'The SVG can’t be animated', source.problem),
@@ -3678,7 +3779,7 @@ export class ChatService {
     // the provider's stored history (it still holds the SVG, billed again but not in
     // this app's bound); the whole chat goes from the app's own copy instead, so its
     // bound is what's really sent (review 3 of PR #20).
-    const unchained = 'problem' in source
+    const unchained = 'problem' in source || (!!resume && !!from.problem)
     const mode = turn.imagePath
     let native = mode === 'native'
     // What a built-in "edit" most likely changed, fixed once when the reply
@@ -3702,16 +3803,18 @@ export class ChatService {
       // "Write the prompt" (Phase 14b): the helper's instructions in the guidance's place.
       guidance: user.helper
         ? this.helperText(send, user.attachments ?? [], user.helperLayer, sk.inUse.length > 0)
-        : [
-            toolGuidance(
-              mode,
-              imageInfo,
-              !!imageInfo?.image?.edit,
-              send.mode === 'general',
-              canLoad
-            ),
-            ...this.toolLines(turn, offered)
-          ].join(' '),
+        : turn.draw
+          ? drawGuidance(turn.drawFrom, from.problem ? from.handle : undefined)
+          : [
+              toolGuidance(
+                mode,
+                imageInfo,
+                !!imageInfo?.image?.edit,
+                send.mode === 'general',
+                canLoad
+              ),
+              ...this.toolLines(turn, offered)
+            ].join(' '),
       extra: [
         forced
           ? `The user painted a ${forced.maskId ? 'mask (the area to change)' : 'markup layer (drawings showing what to change)'} on ${forcedHandle}. Change it with ${EDIT_IMAGE}, with ${forcedHandle} first in image_ids; the app sends the ${forced.maskId ? 'mask' : 'markup'} with it.`
@@ -3727,7 +3830,14 @@ export class ChatService {
     let req: ChatRequest = {
       model: send.chatModel.model,
       instructions,
-      context: buildContext(rt.log.list(), user.id, this.loader, (id) => this.d.db.assets.get(id)),
+      context: buildContext(rt.log.list(), user.id, this.loader, (id) =>
+        this.d.db.assets.get(id)
+      ).map((it) =>
+        // The drawing's code goes with your message, in this reply's requests only.
+        turn.drawFrom && it.key === user.id && it.role === 'user'
+          ? { ...it, text: `${it.text}\n\n${currentDrawing(turn.drawFrom)}` }
+          : it
+      ),
       ...(effort !== 'default' ? { reasoningEffort: effort } : {}),
       tools,
       ...(forced && !resume ? { toolChoice: EDIT_IMAGE } : {}),
@@ -3740,13 +3850,17 @@ export class ChatService {
       // It can't read images (a new model without "Sees images"): text lines.
       ...(chatInfo?.chat?.imageInput === false ? { textOnly: true } : {})
     }
-    if (mode === 'none' && imageInfo?.image && send.mode !== 'general')
+    if (mode === 'none' && imageInfo?.image && send.mode !== 'general' && !turn.draw)
       this.patch(sid, rt, asstId, (m) => ({
         ...m,
         notices: [
           `${chatInfo?.label ?? send.chatModel.model} can’t use image tools, so this chat can’t make images. Pick another chat model to make them.`
         ]
       }))
+    // It writes an SVG ("Animate SVG", a code drawing): the most one request may use.
+    const most = this.svgTokens(send, !!user.animate)
+    /** Steps of a code drawing that called a drawing tool (the first, and one more try). */
+    let drew = 0
     const usage: UsageLine[] = []
     // The image tool's lines of steps whose own usage was missing: for the images' cost only.
     const imageUsage: UsageLine[] = []
@@ -3786,10 +3900,11 @@ export class ChatService {
       // between steps (what it already did is kept); a new message is needed.
       const ends = live.endsAfterStep
       if (round > 0 && ends) {
-        this.patch(sid, rt, asstId, (m) => ({
-          ...m,
-          notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
-        }))
+        if (STEP_END_NOTICE[ends])
+          this.patch(sid, rt, asstId, (m) => ({
+            ...m,
+            notices: [...(m.notices ?? []), STEP_END_NOTICE[ends]]
+          }))
         // Each refused call's refusal is its result in the provider's note too.
         break
       }
@@ -3830,7 +3945,7 @@ export class ChatService {
         native,
         opts,
         this.inputDims(user.attachments),
-        !!user.animate
+        most
       )
       if (round > 0) {
         const next = await this.nextStep(sid, rt, asstId, live, estimate, native, user)
@@ -3852,7 +3967,7 @@ export class ChatService {
             native,
             opts,
             this.inputDims(user.attachments),
-            !!user.animate
+            most
           )
         // What a built-in "edit" in this step most likely changed: the newest
         // image so far, the ones this reply made included.
@@ -3887,19 +4002,16 @@ export class ChatService {
                 asstId,
                 estimate,
                 this.capOn() ? this.roundBound(send, req) : null,
-                // "Animate SVG": the request can't use more, so no more is held (review of PR #20).
-                user.animate
-                  ? Math.min(
-                      ANIMATE_OUTPUT_TOKENS,
-                      chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
-                    )
+                // It writes an SVG: the request can't use more, so no more is held (review of PR #20).
+                most
+                  ? Math.min(most, chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY)
                   : chatInfo?.chat?.maxOutputTokens
               )
-          // "Animate SVG": at most its worst case (the estimate counted exactly that).
-          const limit = user.animate
+          // It writes an SVG: at most its worst case (the estimate counted exactly that).
+          const limit = most
             ? Math.min(
                 maxOutputTokens ?? Number.POSITIVE_INFINITY,
-                ANIMATE_OUTPUT_TOKENS,
+                most,
                 chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
               )
             : maxOutputTokens
@@ -3948,7 +4060,7 @@ export class ChatService {
               native,
               opts,
               this.inputDims(user.attachments),
-              !!user.animate
+              most
             )
         }
         if (capped) break
@@ -4089,12 +4201,14 @@ export class ChatService {
             req.maxOutputTokens <
               Math.min(
                 chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY,
-                user.animate ? ANIMATE_OUTPUT_TOKENS : Number.POSITIVE_INFINITY
+                most ?? Number.POSITIVE_INFINITY
               )
               ? CAP_CUT
               : outcome.reason === 'max_output_tokens' && user.animate
                 ? ANIMATE_CUT
-                : incompleteNote(outcome.reason)
+                : outcome.reason === 'max_output_tokens' && turn.draw
+                  ? DRAW_CUT
+                  : incompleteNote(outcome.reason)
           ]
         }))
       // The reply goes on while the model calls the app's tools (built-in tools
@@ -4180,6 +4294,16 @@ export class ChatService {
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
         if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
       }
+      // A code drawing (1.14.0) ends once it's saved: no request more just to
+      // say so. One that couldn't be drawn may be tried once more (through the
+      // whole gate, like any step).
+      if (turn.draw) {
+        const mine = new Set(outcome.toolCalls.map((c) => c.id))
+        const saved = (rt.log.get(asstId)?.items ?? []).some(
+          (i) => i.type === 'tool' && mine.has(i.key) && i.status === 'done'
+        )
+        if (saved || ++drew >= DRAW_TRIES) live.endsAfterStep ??= 'drawn'
+      }
       req = {
         ...req,
         // A tool you declined (Skip) isn't offered again in this reply.
@@ -4235,9 +4359,12 @@ export class ChatService {
     // only, never again with later messages (Gemini's note would carry its
     // function_result text), and the app's copy never holds it (a line says
     // what was read, in its place).
-    const sentFiles = filesSent(rt.log.get(asstId)).length > 0
+    // One that wrote an SVG (1.14.0) likewise: the note would send its whole
+    // code again with every later message, billed but not in the estimate.
+    const whole = rt.log.get(asstId)
+    const fresh = filesSent(whole).length > 0 || wroteSvg(whole)
     const note = lastOutcome?.state
-    if (!sentFiles && note?.keepAfterTools)
+    if (!fresh && note?.keepAfterTools)
       rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
     else rt.log.setState(null)
     const cost = addCosts(costOf(usage, this.d.registry.prices()), toolCost)
@@ -4419,7 +4546,8 @@ export class ChatService {
   private printOf(rt: Runtime, asstId: string): { print?: PrintSize } {
     const replyTo = rt.log.get(asstId)?.replyTo
     const send = replyTo ? rt.log.get(replyTo)?.send : undefined
-    if (!send?.print) return {}
+    // (A code drawing is made at no size: its print size is picked in Save for print.)
+    if (!send?.print || drawsCode(send)) return {}
     const rules = this.d.registry.model(send.imageModel)?.image?.sizes.custom
     return printFits(send.print, send.image, rules) ? { print: send.print } : {}
   }
@@ -6011,14 +6139,23 @@ export const NO_EDIT =
 /** The SVG to animate goes as text: at most this much (after cleaning). */
 const ANIMATE_SOURCE_MAX = 100 * 1024
 
+/** What Create says for a code drawing (1.14.0). */
+const CODE_DRAWING = 'Code drawing (SVG)'
+
+/** Steps of a code drawing that may call a drawing tool: the first, and one more try. */
+const DRAW_TRIES = 2
+
+/** A code drawing cut at its limit. */
+const DRAW_CUT = `The drawing got too long (the app allows ${DRAW_OUTPUT_TOKENS.toLocaleString('en-US')} tokens for one, the model’s thinking included), so it wasn’t made. Ask for a simpler one, or lower the reasoning.`
+
 /** An "Animate SVG" reply cut at its limit. */
 const ANIMATE_CUT =
   'The animated SVG got too long (the app allows about 100,000 tokens for one): ask for a simpler animation.'
 
-/** A chat estimate with its output tokens at "Animate SVG"'s worst case. */
-function animateWorst(lines: UsageLine[]): UsageLine[] {
+/** A chat estimate with its output tokens at the most a request that writes an SVG may use. */
+function svgWorst(lines: UsageLine[], most: number): UsageLine[] {
   return lines.map((l) =>
-    l.unit === 'output_token' ? { ...l, quantity: Math.max(l.quantity, ANIMATE_OUTPUT_TOKENS) } : l
+    l.unit === 'output_token' ? { ...l, quantity: Math.max(l.quantity, most) } : l
   )
 }
 
@@ -6043,6 +6180,11 @@ export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCard
   return (m?.items ?? []).filter(
     (i): i is ReplyTool & { file: FileCardInfo } => i.type === 'tool' && !!i.file?.sent
   )
+}
+
+/** The reply called a tool with a whole SVG in its arguments (1.14.0). */
+function wroteSvg(m: Message | undefined): boolean {
+  return (m?.items ?? []).some((i) => i.type === 'tool' && SVG_TOOLS.includes(i.name))
 }
 
 /**

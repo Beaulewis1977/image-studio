@@ -47,11 +47,12 @@
 //  effort_refuse a reasoning effort other than low / medium / high gets a 400 (param reasoning.effort)
 //  option_refuse `complexity` gets a 400 on any image model (it always does on GPT-Image 2.5)
 
+import { FREEZE_SVG } from './freeze-svg'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { encodePng } from '../../src/main/fixtures/png'
 import { sampleGif } from '../../src/main/fixtures/gif'
 import { checkEdit, type EditSeen } from './edits'
-import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
+import { echoed, isScripted, sampleDrawing, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -205,7 +206,11 @@ export function buildResponse(st: ResponsesState, body: Json, scenario: string):
           step: stepOf(items.slice(lastUser + 1), (it) => it.type === 'function_call_output')
         }
       : undefined
-  const scripted = script ? scriptedCalls(script.prompt, script.step, fnNames) : []
+  const scripted = script
+    ? scriptedCalls(script.prompt, script.step, fnNames)
+    : wantsImage && !afterTool
+      ? sampleDrawing(JSON.stringify(body.input), fnNames)
+      : []
   // Skills (Phase 14a, tests only): a message with "skill:<name>" reads that
   // skill with load_skill first (when it's offered) and makes the image in the
   // next step; with "samestep" it does both in one step (the case the app
@@ -1012,7 +1017,10 @@ export async function handleImages(
       ? sampleGif(`${prompt}#${i}`, frames, Number(b.frame_duration_ms ?? 200))
       : svg
         ? Buffer.from(
-            `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" onload="alert(1)"><script>alert(1)</script><rect width="64" height="64" fill="#3a7"/><text x="4" y="36">${prompt.replace(/[<&]/g, '')}</text></svg>`,
+            // svg_heavy: the SVG that froze the drawing engine (1.14.0).
+            scenario === 'svg_heavy'
+              ? FREEZE_SVG
+              : `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" onload="alert(1)"><script>alert(1)</script><rect width="64" height="64" fill="#3a7"/><text x="4" y="36">${prompt.replace(/[<&]/g, '')}</text></svg>`,
             'utf8'
           )
         : fakePng(`${prompt}#${i}`, 64, b.background === 'transparent')

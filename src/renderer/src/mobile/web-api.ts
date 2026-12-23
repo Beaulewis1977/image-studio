@@ -613,6 +613,7 @@ export const phoneApi: StudioApi = {
     await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
   },
   showImageInFolder: onPc('Show in folder'),
+  svgCode: onPc('View code'),
   // File access (Phase 12a) is on the PC only: the phone has no approved folders.
   fileFolders: async () => [],
   approveFolder: onPc('File access'),

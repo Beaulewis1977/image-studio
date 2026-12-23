@@ -140,7 +140,8 @@ const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   charged:
     'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.',
   files:
-    'Not run: a folder this reply read from may no longer be read (Settings → File access), so it stopped. Nothing more was sent.'
+    'Not run: a folder this reply read from may no longer be read (Settings → File access), so it stopped. Nothing more was sent.',
+  drawn: 'Not run: the drawing is saved, so the reply ended.'
 }
 const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
@@ -148,7 +149,8 @@ const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
   charged:
     'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
   files:
-    'Not done (nothing was sent): the user’s folder access changed, so this reply ends here. Don’t call any tool again in this reply.'
+    'Not done (nothing was sent): the user’s folder access changed, so this reply ends here. Don’t call any tool again in this reply.',
+  drawn: 'Not done: the drawing is saved, and this reply ends here.'
 }
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'

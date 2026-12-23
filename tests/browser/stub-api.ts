@@ -148,6 +148,10 @@ function stubCatalog(hasKey: boolean, fake: boolean, custom = false): Catalog {
   }
 }
 
+/** What View code shows here (1.14.0). */
+const SVG_CODE =
+  '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__ran = 1</script><img src=x onerror="window.__ran = 1"/></svg>'
+
 export type { StubOptions }
 
 export interface StubState {
@@ -578,6 +582,31 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           replyTo: 'm-u1',
           items: []
         },
+        ...(opts.codeDrawing
+          ? [
+              {
+                id: 'm-a9',
+                sessionId: 's-3',
+                role: 'assistant' as const,
+                createdAt: NOW - H + 2,
+                updatedAt: NOW - H + 2,
+                status: 'done' as const,
+                text: 'A sunny beach.',
+                replyTo: 'm-u1',
+                items: [
+                  {
+                    type: 'image' as const,
+                    key: 'draw#0',
+                    at: 0,
+                    status: 'done' as const,
+                    assetId: 'draw-1',
+                    model: { provider: 'anthropic', model: 'claude-haiku-5-5' },
+                    prompt: 'Draw a sunny beach'
+                  }
+                ]
+              }
+            ]
+          : []),
         ...(opts.clipCard
           ? [
               {
@@ -1700,6 +1729,8 @@ export function installStubApi(opts: StubOptions = {}): StubState {
         image: draft.image,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.files ? { files: draft.files } : {}),
+        ...(draft.codeDrawing !== undefined ? { codeDrawing: draft.codeDrawing } : {}),
+        ...(draft.drawFrom ? { drawFrom: draft.drawFrom } : {}),
         ...(draft.preset ? { preset: draft.preset } : {}),
         ...(draft.animate ? { animate: draft.animate } : {}),
         ...(draft.helper ? { helper: true } : {}),
@@ -1887,6 +1918,23 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       const hold = state.assetHold
       if (hold) await new Promise<void>((r) => hold.push(r))
       if (state.goneAssets?.includes(id)) return null
+      if (id === 'draw-1')
+        return {
+          id,
+          path: 'C:\\Users\\alex\\Pictures\\Image Studio\\Sunny beach.svg',
+          libraryRoot: 'C:\\Users\\alex\\Pictures\\Image Studio',
+          name: 'Sunny beach',
+          format: 'svg',
+          mime: 'image/svg+xml',
+          width: 400,
+          height: 300,
+          prompt: 'Draw a sunny beach',
+          sessionId: 's-3',
+          createdAt: NOW,
+          tool: { name: 'draw_svg', source: { kind: 'app' as const } },
+          svgDrawn: { check: 1, sha256: 'x', ok: opts.codeDrawing !== 'heavy' },
+          ...(opts.codeDrawing === 'ok' ? {} : { animated: true, durationMs: 3000 })
+        }
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a
       // Animated GIFs in the tests' chats (Phase 7).
@@ -2056,6 +2104,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       })
     },
     copyImage: async (id) => log('copyImage', id),
+    svgCode: async (id) => {
+      log('svgCode', id)
+      return { code: SVG_CODE, cut: false }
+    },
     showImageInFolder: async (id) => log('showImageInFolder', id),
     saveImageCopy: async (id) => {
       log('saveImageCopy', id)

@@ -52,7 +52,9 @@ export function usePlayback(): Playback {
   }
 }
 
-/** Moves: an animated image or a video. */
-export function isMoving(a: { animated?: boolean; media?: string } | null | undefined): boolean {
-  return !!a && (!!a.animated || a.media === 'video')
+/** Moves: an animated image or a video (not an SVG whose notice is shown in its place). */
+export function isMoving(
+  a: { animated?: boolean; media?: string; svgDrawn?: { ok: boolean } } | null | undefined
+): boolean {
+  return !!a && (a.media === 'video' || (!!a.animated && a.svgDrawn?.ok !== false))
 }

@@ -58,6 +58,7 @@ export const SCENARIOS = [
   'gif_no_access',
   'gif_too_big',
   'svg_no_selection',
+  'svg_heavy',
   'slow_id',
   'stuck_id',
   'cancel_down',

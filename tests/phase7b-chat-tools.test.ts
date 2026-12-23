@@ -15,6 +15,7 @@ import {
 } from '../src/main/tools/media-tools'
 import type { ToolCallCtx, TurnInfo } from '../src/main/tools/types'
 import type { FfmpegTool } from '../src/main/media/ffmpeg-tool'
+import { drawsFine } from './helpers'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { convertHarness, type ConvertHarness } from './convert-harness'
 import { called, until } from './until'
@@ -63,7 +64,8 @@ const ctxOf = (user: Message, turn: Partial<TurnInfo> = {}): ToolCallCtx =>
 const tool = (name: string, ffmpeg: Partial<FfmpegTool>, convert?: ConvertHarness['convert']) =>
   mediaTools({
     convert: () => convert!,
-    ffmpeg: () => ffmpeg as FfmpegTool
+    ffmpeg: () => ffmpeg as FfmpegTool,
+    checkSvg: drawsFine
   }).find((t) => t.name === name)!
 
 const READY = {
@@ -266,7 +268,11 @@ describe('animate_svg', () => {
       '7b-animate',
       {},
       {
-        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool })
+        tools: mediaTools({
+          convert: () => undefined as never,
+          ffmpeg: () => READY as FfmpegTool,
+          checkSvg: drawsFine
+        })
       }
     )
     const s = h.chat.createSession()
@@ -374,7 +380,11 @@ describe('"Animate SVG" review fixes (PR #20)', () => {
       '7b-animate-hold',
       { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 100 } } },
       {
-        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool })
+        tools: mediaTools({
+          convert: () => undefined as never,
+          ffmpeg: () => READY as FfmpegTool,
+          checkSvg: drawsFine
+        })
       }
     )
     const s = h.chat.createSession()
@@ -450,7 +460,11 @@ describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
       '7b-animate-resume',
       { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } } },
       {
-        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool }),
+        tools: mediaTools({
+          convert: () => undefined as never,
+          ffmpeg: () => READY as FfmpegTool,
+          checkSvg: drawsFine
+        }),
         timing: { stopIdWaitMs: 2_000, closeWaitMs: 2_000, cancelRetryMs: [0, 10, 10] }
       }
     )

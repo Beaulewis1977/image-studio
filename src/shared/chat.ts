@@ -54,6 +54,12 @@ export interface SendOptions {
    */
   appImageTools?: boolean
   /**
+   * Create is "Code drawing (SVG)" (1.14.0; Chat mode only): the chat model
+   * draws with SVG code (draw_svg, edit_svg) instead of an image or video
+   * model. The image model picked stays as it is, and isn't used.
+   */
+  codeDrawing?: boolean
+  /**
    * The print size picked (Phase 14c): a copy, kept on the images it makes.
    * It only set `image.size`; nothing of it reaches the prompt. `null`: None
    * picked (saved with the chat, so a project's default never comes back).
@@ -91,6 +97,11 @@ export interface Draft extends SendOptions {
   steer?: boolean
   /** "Animate SVG" (Phase 7b): the chat writes an animated SVG (from this SVG, or from the prompt). */
   animate?: AnimateRequest
+  /**
+   * A code drawing (1.14.0): the drawing in this chat you picked to change
+   * ("Change this drawing…"). Absent: the newest one in the chat.
+   */
+  drawFrom?: string
   /** The composer's Name box (Phase 14a): the file name for this message's images (wins over the chat model's). */
   fileName?: string
   /**
@@ -128,6 +139,32 @@ export interface AnimateRequest {
  */
 export const ANIMATE_MAX_SVG_BYTES = 256 * 1024
 export const ANIMATE_OUTPUT_TOKENS = 100_000
+
+/**
+ * A code drawing (1.14.0): the most output tokens (thinking included) one
+ * request may use, counted before it's sent and sent as its limit; and the
+ * most SVG a drawing may be, so any drawing can be sent back to be changed.
+ */
+export const DRAW_OUTPUT_TOKENS = 32_000
+export const DRAW_MAX_SVG_BYTES = 100 * 1024
+
+/** The tools whose arguments hold SVG code the chat model wrote. */
+export const SVG_TOOLS: readonly string[] = ['animate_svg', 'draw_svg', 'edit_svg']
+
+/**
+ * A picture the chat model drew as code: no image model made it, so there's
+ * nothing to vary, regenerate or paint a mask for.
+ */
+export function isCodeDrawing(
+  a: { format: string; tool?: { name: string } } | null | undefined
+): boolean {
+  return a?.format === 'svg' && SVG_TOOLS.includes(a.tool?.name ?? '')
+}
+
+/** This message is a code drawing (Chat mode only: Direct and General ignore the choice). */
+export function drawsCode(send: Pick<SendOptions, 'mode' | 'codeDrawing'>): boolean {
+  return send.mode === 'chat' && !!send.codeDrawing
+}
 
 /** Why a message waits for your OK. */
 export interface ConfirmNeed {
@@ -343,6 +380,8 @@ export interface Message {
   steer?: boolean
   /** Sent as "Animate SVG" (Phase 7b). */
   animate?: AnimateRequest
+  /** A code drawing: the drawing you picked to change (1.14.0). */
+  drawFrom?: string
   /** User messages: the Name box (Phase 14a). */
   fileName?: string
   /** Sent with "Write the prompt" (Phase 14b); on its reply too (shown as a Prompt card). */
@@ -588,6 +627,7 @@ export function optionsPatch(base: SendOptions, d: SendOptions): SendOptionsPatc
     'stream',
     'skills',
     'appImageTools',
+    'codeDrawing',
     // A print size picked on Home goes with image.size (Phase 14c).
     'print'
   ] as const)

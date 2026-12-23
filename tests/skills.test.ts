@@ -17,6 +17,7 @@ import {
   SKILL_BODY_MAX
 } from '../src/shared/skills'
 import { cleanFileName, givenName } from '../src/shared/naming'
+import { drawTools } from '../src/main/tools/draw-tools'
 import { BUILTIN_SKILL_FILES } from '../src/main/skills/builtin'
 import { SkillStore } from '../src/main/skills/store'
 import { sha256, TextStore } from '../src/main/skills/texts'
@@ -88,8 +89,8 @@ async function chatWithSkills(name: string, off: string[] = []): Promise<SkillSt
 // ─── The format ─────────────────────────────────────────────────────────
 
 describe('SKILL.md', () => {
-  it('the 12 built-in skills are valid, each named after its folder', () => {
-    expect([...BUILTIN_SKILL_FILES.keys()]).toHaveLength(12)
+  it('the 13 built-in skills are valid, each named after its folder', () => {
+    expect([...BUILTIN_SKILL_FILES.keys()]).toHaveLength(13)
     for (const [name, text] of BUILTIN_SKILL_FILES) {
       const r = parseSkill(text, name)
       expect(r.ok, name).toBe(true)
@@ -159,7 +160,8 @@ describe('the auto-include table and the limit of 4', () => {
       'transparent-cutouts',
       'animated-gifs',
       'logos-and-icons',
-      'multiple-references'
+      'multiple-references',
+      'code-art'
     ])
     const names = (i: Parameters<typeof pickSkills>[1]): string[] =>
       pickSkills(all, i).inUse.map((u) => u.name)
@@ -170,6 +172,15 @@ describe('the auto-include table and the limit of 4', () => {
     expect(names({ ...none, format: 'svg' })).toEqual(['logos-and-icons'])
     expect(names({ ...none, images: 1 })).toEqual([])
     expect(names({ ...none, images: 2 })).toEqual(['multiple-references'])
+    expect(names({ ...none, draw: true })).toEqual(['code-art'])
+  })
+
+  it('code-art is for code drawings only: never listed in another chat, still yours to pin (1.14.0)', () => {
+    expect(all).toContain('code-art')
+    const plain = pickSkills(all, none)
+    expect(plain.listed).toEqual(all.filter((n) => n !== 'code-art'))
+    expect(pickSkills(all, none, ['code-art']).inUse).toEqual([{ name: 'code-art', how: 'pinned' }])
+    expect(pickSkills(all, { ...none, draw: true }, ['code-art']).inUse).toHaveLength(1)
   })
 
   it('a turned-off skill is never used, listed or auto-included', () => {
@@ -429,6 +440,46 @@ describe('the skill store', () => {
 // ─── In a chat (the fake OpenAI server) ─────────────────────────────────
 
 describe('skills in a chat', () => {
+  it('other chats’ instructions are the same with code-art on or off (1.14.0)', async () => {
+    const texts: string[] = []
+    for (const off of [[], ['code-art']]) {
+      await chatWithSkills('skills-code-art', off)
+      const s = h!.chat.createSession()
+      await h!.chat.send(s.id, h!.draft('Hello, how are you?'))
+      await h!.idle(s.id)
+      texts.push(JSON.stringify(posts(h!)[0]))
+      await h!.close()
+      h = undefined
+    }
+    expect(texts[0]).toBe(texts[1])
+    expect(texts[0]).toMatch(/exact-text/)
+    expect(texts[0]).not.toMatch(/code-art/)
+  })
+
+  it('a code drawing gets code-art and your pinned skills in full; no list, no load_skill', async () => {
+    const dir = await temp('skills-draw')
+    const s = store(dir, [])
+    await s.load()
+    h = await chatHarness(
+      'skills-draw',
+      {},
+      { skills: s, tools: drawTools({ checkSvg: async () => ({ state: 'ok' }) }) }
+    )
+    const c = h.chat.createSession()
+    const d = h.draft('Hello', { codeDrawing: true, skills: ['exact-text'] })
+    // The image model's settings don't count (they aren't used).
+    d.image = { ...d.image, format: 'gif', background: 'transparent' }
+    await h.chat.send(c.id, d)
+    const a = reply(await h.idle(c.id))
+    const b = posts(h)[0]
+    const text = JSON.stringify(b.input)
+    expect(text).toMatch(/Skill: code-art/)
+    expect(text).toMatch(/Skill: exact-text/)
+    expect(text).not.toMatch(/Skill: animated-gifs|Skill: transparent-cutouts|load_skill/)
+    expect((b.tools as { name: string }[]).map((t) => t.name)).toEqual(['draw_svg'])
+    expect(a.sent?.skills.filter((k) => k.how === 'auto').map((k) => k.name)).toEqual(['code-art'])
+  })
+
   it('built-in image tool: the skill is read in step 1, the image made in step 2; max_tool_calls stays 1', async () => {
     await chatWithSkills('skills-native')
     const s = h!.chat.createSession()

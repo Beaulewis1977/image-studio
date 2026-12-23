@@ -96,7 +96,11 @@ export function GalleryScreen({ readOnly }: { readOnly: boolean }) {
               data-phone-tile={c.id}
             >
               <img
-                src={imageUrl(c.id, c.format === 'svg' ? 'full' : 'thumb-256', c.version)}
+                src={imageUrl(
+                  c.id,
+                  c.format === 'svg' && !c.animated ? 'full' : 'thumb-256',
+                  c.version
+                )}
                 alt=""
                 loading="lazy"
                 className="size-full object-cover"

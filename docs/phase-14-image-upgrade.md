@@ -380,3 +380,17 @@ A test frame made in the app (never your files); the estimate shown first; stop 
 8. The skill-picking cases of the two skills whose body changed (precise-edits and print-and-merch, 1.1), as in the skill-picking check above: cases 3, 7 and 14, and case 1 (print-and-merch is "also OK" there). About $0.03 more.
 
 Test images stay in the library for the cleanup afterwards.
+
+## Code art (1.14.0): the skill-picking cases
+
+`code-art` is auto-included when Create is "Code drawing (SVG)" and never
+listed anywhere else (a unit test compares the other chats' requests with the
+skill on and off), so cases 1–15 above don't change. New cases, in the 1.14.0
+real-data check (Create: Code drawing, nothing pinned):
+
+| #   | Chat model       | Message                                     | Expected                                                                     |
+| --- | ---------------- | ------------------------------------------- | ---------------------------------------------------------------------------- |
+| 16  | Claude Haiku 5.5 | Draw a sunny beach with a palm tree.        | `code-art` in use (What was sent), one drawing with named parts, one request |
+| 17  | Claude Haiku 5.5 | Make the sun bigger. (after 16)             | `edit_svg`; only the sun changed                                             |
+| 18  | GPT-6 Luna       | A bakery logo called "Rise", moving gently. | `code-art` in use, one animated drawing                                      |
+| 19  | GPT-6 Luna       | What's the difference between SVG and PNG?  | An answer, no drawing                                                        |

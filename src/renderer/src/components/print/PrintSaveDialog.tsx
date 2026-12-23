@@ -20,6 +20,8 @@ function describe(it: PrintItem): string {
   const from = `${it.from.width} × ${it.from.height}`
   const to = `${it.to.width} × ${it.to.height} px at ${it.ppi} PPI`
   if (it.how === 'exact') return `${from}: already ${to}; only the PPI is written`
+  if (it.how === 'draw')
+    return `drawn at ${to} from its shapes, sharp at any size${it.cut && (it.cut.x > 2 || it.cut.y > 2) ? `, trimmed ${it.cut.x} × ${it.cut.y} px` : ''}`
   if (it.how === 'trim')
     return `${from} → ${to}: trims ${it.cut?.x ?? 0} across, ${it.cut?.y ?? 0} down`
   const scale =

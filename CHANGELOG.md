@@ -3,6 +3,105 @@
 All notable changes to Image Studio. Versions follow the build phases in
 CLAUDE.md (each phase is one pull request).
 
+## 1.14.0: Code art
+
+The chat model can draw: pictures and animations written as SVG code, which
+you change by asking ("make the sun bigger"). Any chat model that can use the
+app's tools does it; Claude is good at it. It costs text tokens only. Checked
+on 2026-12-23 against Anthropic's, OpenAI's and Google's docs. No new
+dependencies.
+
+### Added
+
+- **Create → Code drawing (SVG).** A row at the top of the Image tab, saved per
+  chat. While it's picked, the chat model draws and no image or video model is
+  used; the ones you picked stay as they are.
+- **Changes keep the rest.** The current drawing's code goes with your message,
+  and the chat model replaces only the parts it changes. Each change is a new
+  image with the earlier one in Versions; the original never changes. The
+  current drawing is the newest one in the chat, or the one you pick with
+  **Change this drawing…** on its card.
+- **Animations** with CSS or SMIL, with Pause and Play on the card. They start
+  paused with reduce motion on, are still in the gallery, and the Animated
+  filter finds them.
+- **View code** (the card's menu and the gallery's details, on the PC): the
+  SVG's code as text, with Copy.
+- **Save for print takes SVGs:** drawn at the print's own pixels, sharp at any
+  size, without ffmpeg. An SVG with another shape is trimmed evenly, and asks
+  first when more than a little is cut off.
+- **A new built-in skill, `code-art`**, in use for code drawings only. Other
+  chats' instructions are the same as before.
+- The phone can ask for drawings under the usual rules, and shows them.
+
+### Spending
+
+- The estimate, the spending gate and the daily cap count a drawing's worst
+  case: 32,000 output tokens (thinking included), also sent as the request's
+  limit, so it can't use more. Most drawings use far less.
+- The reply ends once the drawing is saved. One that couldn't be drawn is
+  tried once more, through the whole gate, and never again in that reply.
+
+### Changed
+
+- **No SVG can freeze the app.** An SVG is drawn in the app, or on the phone,
+  only when it asks for a reasonable amount of drawing and a hidden window drew
+  it in time. Before, a 1.6 KB SVG with a million nested copies passed the
+  cleaning and could hang the window. Any other SVG is kept exactly as it is
+  and shows **Too complex to preview**, with View code and Show in folder. This
+  covers new drawings, Animate SVG, SVGs from OpenAI's image API and every SVG
+  already in your library.
+- Animate SVG refuses an animation that's too complex, and says why.
+- "Regenerate", masks, variations and "Remove background" aren't offered for
+  drawings the chat model wrote: no image model made them.
+
+### Fixed
+
+- **An SVG in a chat was sent to chat models as a picture** with later messages,
+  a type none of them documents. It goes as a line that describes it now, and
+  Claude no longer says it's "over Claude's limits".
+- **Gemini got a whole animated SVG again with every later message**, billed but
+  not in the estimate. It's sent once now.
+- **Claude's long answers to a tool arrive as they're written.** Minutes of
+  writing an SVG looked like silence, which the app ends at 290 seconds.
+
+### Known limits
+
+- A drawing that needs more than 32,000 tokens or 100 KB is cut off or refused.
+  What was used is charged, and nothing is saved. A high reasoning effort uses
+  part of the same limit.
+- A code drawing is SVG only: no JavaScript or canvas, no embedded pictures, no
+  outside fonts. Letters use the fonts of the device that shows them, so text
+  can look different on the phone, in another app or in print.
+- The chat model doesn't see its drawing. It works from the code, so look at the
+  result and say what to change.
+- With Code drawing on, the chat model can't make images or videos, read your
+  folders, load other skills or convert. Use **Convert…** on the card for PNG,
+  JPEG, WebP, GIF, MP4 or WebM (up to 8,192 pixels wide and 40 megapixels).
+- Only a chat's own SVGs can be changed, up to 100 KB. You can't edit the code
+  by hand or bring in your own SVG.
+- An SVG is tried when it's first shown, so an older one can take a moment. The
+  count is on the safe side: a rare SVG that would draw fine can be called too
+  complex.
+- An SVG that's too complex can still be converted or saved for print; that
+  runs in the hidden window and stops if it takes too long.
+- Save for print doesn't take animated SVGs.
+- If the app closes in the second a drawing is being saved, it can be lost. It's
+  never drawn twice by itself.
+- Kept: the Known limits of 1.9.1 to 1.13.0.
+
+### Behind the scenes
+
+- `src/main/media/svg-limits.ts` counts what an SVG draws, copies included,
+  without drawing it: at most 50,000 elements, 2,000,000 points and letters,
+  64 levels and 500 SMIL animations. Measured with Electron 45: 34,000
+  elements took 0.3 s, 340,000 took 3.3 s, and a million copies weren't drawn
+  after 25 s. `src/main/media/svg-show.ts` keeps what the test draw (10 s at
+  most) found on the image's record.
+- `src/main/tools/draw-tools.ts` has `draw_svg` and `edit_svg`. Every result is
+  cleaned and checked whole, and a drawing's code goes to the model as marked
+  data.
+- Each guard was undone once on purpose and a test failed.
+
 ## 1.13.0: Claude chat models
 
 Anthropic is a provider now, for chat: Claude makes no images itself, so in

@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { echoed, isScripted, scriptedCalls } from '../fake-script'
+import { echoed, isScripted, scriptedCalls, sampleDrawing } from '../fake-script'
 
 type Json = Record<string, unknown>
 
@@ -283,7 +283,9 @@ export async function startFakeAnthropic(): Promise<FakeAnthropic> {
       else if (painted && names.includes('edit_image'))
         calling.push({ name: 'edit_image', args: { prompt: 'Changed', image_ids: [painted[1]] } })
       else if (forced) calling.push({ name: String(forced), args: {} })
-      else if (names.includes('animate_svg'))
+      else if (names.includes('draw_svg')) {
+        if (/\b(draw|make|change)\b/i.test(said(text))) calling.push(...sampleDrawing(text, names))
+      } else if (names.includes('animate_svg'))
         calling.push({ name: 'animate_svg', args: { svg: ANIMATED, name: 'Spin' } })
       else if (names.includes('create_image') && IMAGE_WORDS.test(said(text)))
         calling.push({ name: 'create_image', args: { prompt: `Fake picture: ${said(text)}` } })

@@ -46,6 +46,7 @@ export interface AnimatedMediaProps {
   style?: React.CSSProperties
   loading?: 'lazy' | 'eager'
   draggable?: boolean
+  onLoad?: () => void
 }
 
 export function AnimatedMedia(p: AnimatedMediaProps) {
@@ -88,6 +89,7 @@ export function AnimatedMedia(p: AnimatedMediaProps) {
       className={className}
       style={style}
       data-anim={playing ? 'playing' : 'paused'}
+      onLoad={p.onLoad}
     />
   )
 }

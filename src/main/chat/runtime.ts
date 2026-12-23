@@ -38,7 +38,7 @@ export interface Live {
    * 'files', a folder something in it was read from (and sent) may no longer
    * be read (Phase 12b, round 1 of the review): its next request isn't sent.
    */
-  endsAfterStep?: 'limits' | 'charged' | 'files'
+  endsAfterStep?: 'limits' | 'charged' | 'files' | 'drawn'
   provider?: Provider
   /** Why the chat model wouldn't take a picture a tool would return now (its provider's limits), or null. */
   imageProblem?: (img: ImageFacts) => string | null

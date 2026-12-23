@@ -5,6 +5,10 @@
 //
 // studio-asset://<asset id>/thumb-256 (or thumb-512): the image's cached
 // thumbnail (Phase 4), made first if needed; 404 when it can't be made.
+//
+// An SVG is served as its cleaned text, and only when it may be drawn live
+// (1.14.0, media/svg-show.ts); one that's too complex is served as the app's
+// own "Too complex to preview" picture, never as itself.
 
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -64,6 +68,8 @@ export function isSvg(f: { path: string; mime: string }): boolean {
 
 export function handleAssetProtocol(
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>,
+  /** What to draw for an SVG (SvgShow.forShow). Throws: not known yet. */
+  svgOf: (id: string, bytes: Uint8Array, px?: number) => Promise<string>,
   thumbOf?: (id: string, size: 256 | 512) => Promise<string | null>
 ): void {
   protocol.handle(ASSET_SCHEME, async (req) => {
@@ -127,16 +133,17 @@ export function handleAssetProtocol(
         })
       }
       const bytes = await readFile(f.path)
-      return new Response(bytes, {
+      const svg = isSvg(f) ? await svgOf(id, bytes, m?.[2] ? 512 : undefined) : undefined
+      return new Response(svg ?? bytes, {
         status: 200,
         headers: {
-          'Content-Type': f.mime,
+          'Content-Type': svg === undefined ? f.mime : 'image/svg+xml',
           // SVGs are shown as images only (no scripts run in <img>); opened on
           // their own, the sandbox keeps any script from running.
           'Content-Security-Policy':
             "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'",
           'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'private, max-age=3600'
+          'Cache-Control': svg === undefined ? 'private, max-age=3600' : 'no-cache'
         }
       })
     } catch {

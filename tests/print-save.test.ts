@@ -51,6 +51,9 @@ afterEach(async () => {
   h = undefined
 })
 
+/** What the SVG window was asked to draw (1.14.0). */
+let drawn: { svg: string; width: number; height: number; times: number[] }[] = []
+
 interface Setup {
   h: ChatHarness
   svc: PrintSaveService
@@ -67,6 +70,7 @@ async function setup(
 ): Promise<Setup> {
   const x = await chatHarness(name)
   h = x
+  drawn = []
   const folder = join(x.dir, 'prints')
   const opened: string[] = []
   const shown: string[] = []
@@ -76,6 +80,18 @@ async function setup(
     dataDir: x.dataDir,
     roots: [x.dataDir],
     fileOf: (id) => x.images.fileOf(id),
+    // The hidden window's stand-in: a picture of the size asked for (its first pixel see-through).
+    svg: {
+      frames: async (svg, width, height, times, dir) => {
+        drawn.push({ svg, width, height, times })
+        const p = join(dir, 'svg_0001.png')
+        await writeFile(
+          p,
+          encodePng(width, height, (x, y) => [x & 255, y & 255, 9, x + y ? 255 : 0])
+        )
+        return [p]
+      }
+    },
     ffmpeg: async () =>
       o.ffmpeg === false ? null : { file: process.execPath, prefix: [FAKE_FFMPEG] },
     removeLocation: () => o.removeLocation ?? true,
@@ -506,5 +522,76 @@ describe('Save for print', () => {
     await expect(
       s.svc.save('not-a-token', [a.id], { keepBoth: false, cropOk: false })
     ).rejects.toThrow(/folder again/)
+  })
+})
+
+describe('an SVG (1.14.0): drawn at the print’s own pixels, never enlarged', () => {
+  const svg = (box: string, body = ''): Uint8Array =>
+    new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${box}">${body}<circle r="1"/></svg>`
+    )
+
+  it('the print’s shape: drawn exactly at its pixels, cleaned, with the PPI; no ffmpeg', async () => {
+    const s = await setup('print-svg', { ffmpeg: false })
+    // 69 × 94 mm at 300 PPI is 815 × 1110; the drawing is the same shape, tiny and not whole.
+    const a = await s.save(svg('8.15 11.1'), 'card', card, 'image/svg+xml')
+    await writeFile(a.path, svg('8.15 11.1', '<script>alert(1)</script>'))
+    const [plan] = await s.svc.plan([a.id])
+    expect(plan).toMatchObject({ how: 'draw', to: { width: 815, height: 1110 }, crop: false })
+    expect(plan.cut).toEqual({ x: 0, y: 0 })
+    const f = await s.svc.chooseFolder([a.id])
+    const r = await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: false })
+    expect(r.saved.map((x) => x.name)).toEqual(['card.png'])
+    expect(drawn).toEqual([
+      { svg: expect.not.stringMatching(/script/), width: 815, height: 1110, times: [0] }
+    ])
+    const out = await readFile(join(s.folder, 'card.png'))
+    const img = await pngPixels(out)
+    expect([img.width, img.height]).toEqual([815, 1110])
+    expect(pngPpi(out)).toEqual({ x: 300, y: 300 })
+    // What was see-through stays so.
+    expect(img.data[3]).toBe(0)
+  })
+
+  it('another shape: covers the print, asks before it cuts, then trims evenly', async () => {
+    const s = await setup('print-svg-crop', { ffmpeg: false })
+    const a = await s.save(svg('100 100'), 'square', card, 'image/svg+xml')
+    const [plan] = await s.svc.plan([a.id])
+    expect(plan).toMatchObject({ how: 'draw', crop: true, cut: { x: 297, y: 2 } })
+    const f = await s.svc.chooseFolder([a.id])
+    const no = await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: false })
+    expect(no.skipped[0].why).toMatch(/cut off part/)
+    expect(drawn).toHaveLength(0)
+    await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: true })
+    expect(drawn[0]).toMatchObject({ width: 1112, height: 1112 })
+    const img = await pngPixels(await readFile(join(s.folder, 'square.png')))
+    expect([img.width, img.height]).toEqual([815, 1110])
+    // Its own edge pixel (see-through here) is trimmed off.
+    expect(img.data[3]).toBe(255)
+  })
+
+  it('an animated SVG, a changed file and a print over the limits are refused', async () => {
+    const s = await setup('print-svg-no', { ffmpeg: false })
+    const moves = await s.save(
+      svg('8.15 11.1', '<rect><animate attributeName="x" to="1" dur="1s"/></rect>'),
+      'moves',
+      card,
+      'image/svg+xml'
+    )
+    const long = await s.save(svg('1 100'), 'long', card, 'image/svg+xml')
+    const [m, l] = await s.svc.plan([moves.id, long.id])
+    expect(m.problem).toMatch(/still images \(this SVG is animated\)/)
+    expect(l.problem).toMatch(/too large to make/)
+    const a = await s.save(svg('100 100'), 'a', card, 'image/svg+xml')
+    const f = await s.svc.chooseFolder([a.id])
+    const plan = s.svc.plan.bind(s.svc)
+    vi.spyOn(s.svc, 'plan').mockImplementation(async (...args) => {
+      const r = await plan(...args)
+      await writeFile(a.path, svg('100 300'))
+      return r
+    })
+    const r = await s.svc.save(f!.token, [a.id], { keepBoth: false, cropOk: true })
+    expect(r.skipped[0].why).toMatch(/Its file changed/)
+    expect(drawn).toHaveLength(0)
   })
 })

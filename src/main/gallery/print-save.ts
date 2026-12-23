@@ -7,6 +7,9 @@
 // suffix, Cancel writes nothing. Location is removed as Export does, and the
 // metadata is never written into the PNG: only a sidecar file, when Export's
 // defaults say so. The originals are only read.
+//
+// An SVG (1.14.0) is never enlarged as a picture: the hidden window draws its
+// cleaned shapes at the print's pixels, then it's trimmed like the others.
 
 import { randomUUID } from 'node:crypto'
 import { access, mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -42,6 +45,8 @@ import type { FfmpegExe } from '../media/ffmpeg-run'
 import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
 import { CONVERT_TMP } from '../media/convert'
+import { isSvgMime, sanitizeSvg, svgBox } from '../media/svg-safe'
+import type { SvgFrameRenderer } from '../media/svg-tiles'
 import type { Database } from '../services/db'
 import { buildMeta, sidecarText } from './metadata'
 import { contextOf } from './export'
@@ -57,6 +62,8 @@ export interface PrintSaveDeps {
   roots: readonly string[]
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>
   ffmpeg: () => Promise<FfmpegExe | null>
+  /** Draws SVGs (the hidden window); absent: SVGs are refused. */
+  svg?: Pick<SvgFrameRenderer, 'frames'>
   removeLocation: () => boolean
   exportMeta: () => { metadata: MetadataExport; fields: ExportField[] }
   /** The native "choose a folder" dialog, starting in `defaultPath`. */
@@ -181,6 +188,12 @@ export class PrintSaveService {
       return { ...base, problem: 'That print is over 40 million pixels: pick a lower PPI.' }
     const f = await this.d.fileOf(a.id)
     if (!f) return { ...base, problem: 'Its file isn’t available.' }
+    if (isSvgMime(f.mime) && this.d.svg) {
+      if (a.animated) return { ...base, problem: `${NOT_STILL} (this SVG is animated)` }
+      const drawn = await readSvg(f.path)
+      if (!drawn) return { ...base, problem: 'Its SVG couldn’t be read.' }
+      return { ...base, ...drawPlan(drawn.box, to) }
+    }
     // The type from the record first: nothing of a video or another kind of file is read.
     if (a.media === 'video' || !STILLS[f.mime]) return { ...base, problem: NOT_STILL }
     // A PNG's header chunks; a JPEG or WebP whole (by its first bytes); nothing else.
@@ -293,11 +306,14 @@ export class PrintSaveService {
     const f = a && (await this.d.fileOf(a.id))
     if (!a || !f) throw new Error('Its file isn’t available.')
     const p = (a.print ?? o.print)!
-    let src: Uint8Array = await readFile(f.path)
+    let src: Uint8Array = it.how === 'draw' ? await this.draw(f.path, it) : await readFile(f.path)
     // What's written is planned from these very bytes: the same size, no rotation flag.
     const size = readFacts(src)
     if (size?.rotated) throw new Error(ROTATED)
-    if (!size || size.width !== it.from.width || size.height !== it.from.height)
+    if (
+      it.how !== 'draw' &&
+      (!size || size.width !== it.from.width || size.height !== it.from.height)
+    )
       throw new Error('Its file changed: try again.')
     // A PNG loses its text and EXIF chunks (never inflated); a JPEG or WebP
     // (nothing compressed in its metadata) has its location removed as Export does.
@@ -309,7 +325,7 @@ export class PrintSaveService {
     let out: Buffer
     if (it.how === 'exact') out = await withPhys(src, p.ppi)
     else {
-      const big = it.how === 'trim' ? src : await this.scale(src, f.mime, it)
+      const big = it.how === 'resize' ? await this.scale(src, f.mime, it) : src
       const img = await pngPixels(big, PRINT_SCALE.maxPixels)
       if (img.width < it.to.width || img.height < it.to.height)
         throw new Error('It couldn’t be made big enough.')
@@ -359,6 +375,30 @@ export class PrintSaveService {
       return { id: a.id, name, token }
     }
     throw new Error('No free name in that folder.')
+  }
+
+  /** An SVG's cleaned shapes, drawn at the size planned (a PNG, in the app's own temp folder). */
+  private async draw(path: string, it: PrintItem): Promise<Uint8Array> {
+    const s = await readSvg(path)
+    const now = s && drawPlan(s.box, it.to)
+    if (!s || now?.cut?.x !== it.cut?.x || now?.cut?.y !== it.cut?.y)
+      throw new Error('Its file changed: try again.')
+    const dir = join(this.d.dataDir, CONVERT_TMP, randomUUID())
+    await mkdir(dir, { recursive: true })
+    try {
+      const [png] = await this.d.svg!.frames(
+        s.svg,
+        it.to.width + it.cut!.x,
+        it.to.height + it.cut!.y,
+        [0],
+        dir,
+        new AbortController().signal
+      )
+      return new Uint8Array(await readFile(png))
+    } finally {
+      // Only the app's own temp folder for this job.
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
   }
 
   /** Scale evenly with ffmpeg (fixed arguments) into a PNG, in the app's own temp folder. */
@@ -422,6 +462,46 @@ export class PrintSaveService {
 }
 
 const ROTATED = 'This image has a rotation flag: rotate it first in Conversions'
+/** An SVG's cleaned text and its exact shape, or null. */
+async function readSvg(
+  path: string
+): Promise<{ svg: string; box: { width: number; height: number } } | null> {
+  const safe = sanitizeSvg(await readFile(path))
+  return safe && { svg: safe.svg, box: svgBox(safe.svg) ?? { width: 1024, height: 1024 } }
+}
+
+/**
+ * An SVG at a print's pixels: drawn to cover it (exactly, when it has its
+ * shape), then trimmed evenly. With another shape it's drawn a pixel larger
+ * on each side, so no edge is a part-empty row.
+ */
+function drawPlan(
+  box: { width: number; height: number },
+  to: { width: number; height: number }
+): Pick<PrintItem, 'from' | 'how' | 'cut' | 'crop' | 'problem'> {
+  const from = {
+    width: Math.max(1, Math.round(box.width)),
+    height: Math.max(1, Math.round(box.height))
+  }
+  const same = Math.abs((box.width * to.height) / (box.height * to.width) - 1) < 1e-9
+  const k = same ? 0 : Math.max((to.width + 2) / box.width, (to.height + 2) / box.height)
+  const width = same ? to.width : Math.ceil(box.width * k)
+  const height = same ? to.height : Math.ceil(box.height * k)
+  const cut = { x: width - to.width, y: height - to.height }
+  if (
+    width > PRINT_SCALE.maxEdge ||
+    height > PRINT_SCALE.maxEdge ||
+    width * height > PRINT_SCALE.maxPixels
+  )
+    return { from, problem: 'That print is too large to make from this image.' }
+  return {
+    from,
+    how: 'draw',
+    cut,
+    crop: cutsMuch(cut.x, to.width) || cutsMuch(cut.y, to.height)
+  }
+}
+
 const NOT_STILL = 'Save for print works on still images'
 
 /** A PNG's chunks planning needs (size, frames, EXIF); others are skipped unread. */

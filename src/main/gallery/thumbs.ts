@@ -45,6 +45,8 @@ export interface ThumbDeps {
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>
   /** A video's poster (its first frame, a PNG the app made when converting), or null. */
   posterOf?: (id: string) => Promise<string | null>
+  /** An animated SVG's first frame (a PNG; 1.14.0), or null. Other SVGs have no thumbnail. */
+  svgStill?: (bytes: Uint8Array) => Promise<Uint8Array | null>
   asset: (id: string) => Asset | undefined
   assets: () => readonly Asset[]
   render: ThumbRenderer
@@ -171,9 +173,12 @@ export class ThumbnailService {
     // A video: its poster frame (thumbnails are always still images).
     const poster = a.media === 'video' ? await this.d.posterOf?.(id) : null
     if (a.media === 'video' && !poster) return null
-    if (!poster && !DECODABLE.has(a.format.toLowerCase())) return null
-    const bytes = await this.d.readFile(poster ?? f.path)
-    const webp = await this.d.render(bytes, poster ? 'image/png' : f.mime, size)
+    const moves = a.format.toLowerCase() === 'svg' && !!a.animated && !!this.d.svgStill
+    if (!poster && !moves && !DECODABLE.has(a.format.toLowerCase())) return null
+    const file = await this.d.readFile(poster ?? f.path)
+    const bytes = moves ? await this.d.svgStill!(file) : file
+    if (!bytes) return null
+    const webp = await this.d.render(bytes, poster || moves ? 'image/png' : f.mime, size)
     if (!webp.byteLength) throw new Error('The worker made an empty thumbnail')
     await assertRealInside(out, [this.dir])
     await mkdir(dirname(out), { recursive: true })

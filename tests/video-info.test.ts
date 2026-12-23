@@ -2,6 +2,7 @@
 // own ffmpeg (real-data check of PR #20: videos had no size, so plans took
 // them as 1024 × 1024 and a contact sheet of a 512 px clip came out 4096 px).
 
+import { drawsFine } from './helpers'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
 import { planInputOf, planOf } from '../src/shared/recipe-plan'
@@ -234,9 +235,11 @@ describe('reading an older video: quitting and Stop end it', () => {
     c = await convertHarness('video-info-tool', { FAKE_FFMPEG: 'video-hang' })
     const a = await c.save(MP4, 'video/mp4', 'an older clip')
     const count = c.h.db.assets.list().length
-    const tool = mediaTools({ convert: () => c!.convert, ffmpeg: () => c!.ffmpeg }).find(
-      (t) => t.name === CONVERT_MEDIA
-    )!
+    const tool = mediaTools({
+      convert: () => c!.convert,
+      ffmpeg: () => c!.ffmpeg,
+      checkSvg: drawsFine
+    }).find((t) => t.name === CONVERT_MEDIA)!
     const read = holdRead(c)
     const stop = new AbortController()
     const run = tool.run(gifOf(a.id), {
