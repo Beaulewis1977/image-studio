@@ -44,9 +44,10 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
   "sk-ant-". One already saved in the wrong place isn't used any more: remove
   it. A custom endpoint takes any key.
 - A new custom endpoint can't be on a built-in provider's host on another
-  port, or with a dot at its end.
+  port, or with a dot at its end. One you already have keeps working, with its
+  key.
 - A painted edit with any chat model that ends without a call to the edit tool
-  says so.
+  says so, however the reply ends (Skip on a next step, the daily cap).
 
 ### Fixed
 
@@ -58,6 +59,9 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
   endpoint with a blank price, counted as a known $0 when the provider didn't
   report what it used. Its cost stays unknown, and the Billing page counts it
   as a request with no price.
+- **A Gemini chat reply that finishes without its usage** counted $0 and let
+  its hold go. It now counts what was held for it and says so (or stays
+  unknown when its price is), as with the other providers.
 - Animate SVG doesn't suggest a model you hid or one that's shut down.
 
 ### Known limits
@@ -69,8 +73,16 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
 - Estimates count all input at the cache-write price, so a long reply with
   tool steps usually costs less than its estimate.
 - A message in a chat with a PDF is estimated at the model's whole input limit
-  (1 million tokens; 200,000 for Haiku 4.5), so it asks first and can be stopped by the daily cap,
-  though it usually costs far less.
+  (1 million tokens; 200,000 for Haiku 4.5), so it asks first and can be
+  stopped by the daily cap, though it usually costs far less.
+- If your own prices turn a model's price steps round (Settings → Billing &
+  budget: a normal price above the long-prompt one), what's held for a long
+  prompt can be higher than its bill, never lower: the daily cap may stop a
+  request that would have fit.
+- An OpenAI image edit, only with your own prices where text input costs more
+  than image input: when OpenAI reports the input without saying how much was
+  text and how much images, all of it counts at the text price, which can be
+  slightly more than was held for it.
 - A request Claude declines counts at the tokens Anthropic reports, also the
   kinds it says it doesn't bill: the app may count slightly too much.
 - **PDF pages aren't counted before sending.** Claude takes at most 600 PDF
@@ -83,7 +95,8 @@ against Anthropic's docs (platform.claude.com/docs). No new dependencies.
   3,000 with more than 20 pictures) goes as a line of text; large PNGs the app
   makes can be over it. Claude can still edit it with the image model you
   picked. One you attach to the message stops it before it's sent, and one the
-  AI asks to read from your folders is refused on its card.
+  AI asks to read from your folders is refused on its card (also any that
+  would be the 21st picture in the request).
 - Opus and Sonnet 5.5 and 5.6 and Fable 5.1 and 5.2 can't be made to call the
   edit tool: a painted edit may get only an answer in words (the reply says
   so).
