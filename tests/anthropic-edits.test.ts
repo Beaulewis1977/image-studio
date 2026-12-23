@@ -114,11 +114,18 @@ describe('Animate SVG', () => {
     const d = h.draft('Spin', { chatModel: CLAUDE_CHAT, animate: { sourceId: null } })
     const est = await h.chat.estimate(s.id, d)
     expect(est.confirm?.reason).toBe('over-limit')
-    const offered = est.animate?.cheaper?.ref.provider
+    // Among the Claude models only (others here are cheaper still): Haiku 5.5.
+    const all = h.registry.catalog.bind(h.registry)
+    h.registry.catalog = () => {
+      const c = all()
+      return { ...c, models: c.models.filter((m) => m.ref.provider === 'anthropic') }
+    }
+    const openai = { ...d, chatModel: OPENAI_CHAT }
+    const withKey = await h.chat.estimate(s.id, openai)
+    expect(withKey.animate?.cheaper?.ref).toEqual(CLAUDE_HAIKU)
     h.anthropicKey.value = ''
-    h.geminiKey.value = ''
-    const other = await h.chat.estimate(s.id, { ...d, chatModel: OPENAI_CHAT })
-    expect(offered).toBeDefined()
-    expect(['anthropic', 'google']).not.toContain(other.animate?.cheaper?.ref.provider)
+    const without = await h.chat.estimate(s.id, openai)
+    expect(without.animate).toBeDefined()
+    expect(without.animate!.cheaper).toBeUndefined()
   })
 })
