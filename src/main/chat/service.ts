@@ -4100,19 +4100,12 @@ export class ChatService {
       // The reply goes on while the model calls the app's tools (built-in tools
       // run at the provider, inside the response).
       const last = !req.tools.length || !outcome.toolCalls.length
-      // A painted edit: whether one was made is known only when the reply ends,
-      // over all its steps (a model that can't be made to call the edit tool
-      // may read a skill first). A call that failed says why on its card; one
-      // that waits for what was read is made in a later step.
+      // A painted edit: a call that failed says why on its card; one that waits
+      // for what was read is made in a later step, so it doesn't count yet.
       const reads = outcome.toolCalls.some(
         (c) => FILE_TOOLS.includes(c.name) || c.name === LOAD_SKILL
       )
       if (!reads && outcome.toolCalls.some((c) => c.name === EDIT_IMAGE)) editCalled = true
-      if (last && forced && !resume && !editCalled && outcome.reason !== 'content_filter')
-        this.patch(sid, rt, asstId, (m) => ({
-          ...m,
-          notices: [...(m.notices ?? []), NO_EDIT]
-        }))
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
       // An image the provider's tool made that couldn't be saved keeps it open.
@@ -4229,6 +4222,11 @@ export class ChatService {
     // It ended right after its tools ran (whichever exit): each call goes back
     // with its result next turn.
     if (afterTools) closeAfterTools()
+    // A painted edit whose reply ended, whichever way (its last answer, Skip,
+    // the daily cap, "Send now", the step limit…), with no call to the edit
+    // tool in any step: it says so, here only.
+    if (forced && !resume && !editCalled && lastOutcome?.reason !== 'content_filter')
+      this.patch(sid, rt, asstId, (m) => ({ ...m, notices: [...(m.notices ?? []), NO_EDIT] }))
     // The provider's note for the next message: only one that's kept by the
     // app's own items and sent back whole (Gemini's steps). OpenAI's stored
     // response is only continued inside a reply (1.12.1): the next message
