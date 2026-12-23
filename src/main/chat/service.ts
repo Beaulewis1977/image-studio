@@ -1368,12 +1368,14 @@ export class ChatService {
     if (send.mode === 'direct') return { turn, inUse: [], listed: [], canLoad: false, chars: 0 }
     const pick = pickSkills(
       this.skills.enabledNames(),
-      {
-        layered: layeredEdit,
-        background: send.image.background,
-        format: send.image.format,
-        images: attachments?.length ?? 0
-      },
+      turn.draw
+        ? { layered: false, images: 0, draw: true }
+        : {
+            layered: layeredEdit,
+            background: send.image.background,
+            format: send.image.format,
+            images: attachments?.length ?? 0
+          },
       send.skills ?? []
     )
     const inUse = pick.inUse.flatMap((u) => {
