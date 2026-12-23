@@ -107,7 +107,7 @@ import {
   type UsageLine
 } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
-import { modelRefusal, type UsedModel } from '@shared/model-choice'
+import { modelRefusal, unusableWhy, type UsedModel } from '@shared/model-choice'
 import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
 import { coalesce, readNdjson } from '../core/ndjson'
@@ -2975,8 +2975,12 @@ export class ChatService {
     }
     const mine = worst(send.chatModel)
     let cheaper: { ref: ModelRef; label: string; worstUsd: number } | undefined
-    for (const m of this.d.registry.catalog().models) {
+    const catalog = this.d.registry.catalog()
+    const hidden = this.d.settings().models.hidden
+    for (const m of catalog.models) {
       if (!m.chat?.functionTools || sameRef(m.ref, send.chatModel)) continue
+      // Never one a request would refuse: hidden, or shut down (1.13.0).
+      if (unusableWhy(catalog, m.ref, 'chat', new Date(this.now()), hidden)) continue
       // Only one you can use: its provider has a key (1.13.0).
       if (!this.d.registry.get(m.ref.provider)?.hasKey()) continue
       const w = worst(m.ref)

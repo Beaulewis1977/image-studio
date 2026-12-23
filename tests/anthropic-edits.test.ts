@@ -144,6 +144,21 @@ describe('Animate SVG', () => {
     const openai = { ...d, chatModel: OPENAI_CHAT }
     const withKey = await h.chat.estimate(s.id, openai)
     expect(withKey.animate?.cheaper?.ref).toEqual(CLAUDE_HAIKU)
+    // One you hid, or one that's shut down, is never suggested (review 1, 9).
+    h.settings.models.hidden = ['anthropic:claude-haiku-5-5']
+    const hid = await h.chat.estimate(s.id, openai)
+    expect(hid.animate?.cheaper?.ref).not.toEqual(CLAUDE_HAIKU)
+    h.settings.models.hidden = []
+    const listed = h.registry.catalog
+    h.registry.catalog = () => {
+      const c = listed()
+      const gone = (m: (typeof c.models)[number]) =>
+        m.ref.model === CLAUDE_HAIKU.model ? { ...m, shutdownDate: '2020-01-01' } : m
+      return { ...c, models: c.models.map(gone) }
+    }
+    const shut = await h.chat.estimate(s.id, openai)
+    expect(shut.animate?.cheaper?.ref).not.toEqual(CLAUDE_HAIKU)
+    h.registry.catalog = listed
     h.anthropicKey.value = ''
     const without = await h.chat.estimate(s.id, openai)
     expect(without.animate).toBeDefined()
