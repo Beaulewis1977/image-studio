@@ -13,7 +13,7 @@ import { newModelEntry, newModelInfo, type NewModel } from '@shared/new-models'
 import type { ChatContext, ChatOutcome, ChatRequest, Provider } from '../types'
 import { ANTHROPIC_ID, mappedIds, modelInfo } from './capabilities'
 import type { AnthropicClient } from './client'
-import { carried, runChat } from './messages'
+import { carried, imageProblem, runChat } from './messages'
 import type { AnthropicModels } from './models'
 import {
   anthropicPrices,
@@ -126,6 +126,7 @@ export class AnthropicProvider implements Provider {
   readonly chat = {
     run: (req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome> =>
       runChat(this.d.client(), req, ctx),
-    carried
+    carried,
+    imageProblem
   }
 }

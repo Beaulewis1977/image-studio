@@ -350,6 +350,10 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
     const bytes = facts.location ? new Uint8Array(removeLocation(read).bytes) : read
     if (facts.location && inspectImage(bytes).location)
       return no('ai-kind', 'This image has location data the app can’t remove, so it isn’t sent.')
+    // The chat model's own limits (Claude's, 1.13.0): refused here, never a
+    // card that says "Sent" for a picture that then doesn't go.
+    const theirs = ctx.imageProblem?.({ mime, bytes: bytes.byteLength, width, height })
+    if (theirs) return no('too-large', `Too large for this chat model: ${theirs}.`)
     const kind = mime.slice('image/'.length).toUpperCase()
     const text = dataBlock(
       `the user’s file ${where} · an image (${kind}, ${width}×${height}, ${formatBytes(bytes.byteLength)}${facts.location ? ', its location data removed' : ''})`,

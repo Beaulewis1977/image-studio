@@ -10,6 +10,7 @@
 // checks every argument itself, as for Gemini and custom endpoints.
 
 import { createHash } from 'node:crypto'
+import { AI_LIMITS } from '@shared/file-tools'
 import type { UsageLine } from '@shared/providers/types'
 import { inspectImage } from '../../edits/inspect'
 import { parseSse } from '../../net/sse'
@@ -24,6 +25,7 @@ import {
   type ChatState,
   type ContextImage,
   type ContextItem,
+  type ImageFacts,
   type ToolDef
 } from '../types'
 import { ANTHROPIC_ID, chatRow, IMAGE_LIMITS } from './capabilities'
@@ -113,6 +115,27 @@ function pixelSet(items: ContextItem[]): Set<ContextImage> {
   return new Set([...head].filter((img) => allowed.has(img)))
 }
 
+/** Why Claude doesn't take one picture (its limits), or null. `many`: over 20 in the request. */
+function pictureProblem(img: ImageFacts, many: boolean): string | null {
+  const side = Math.max(img.width, img.height)
+  if (!IMAGE_LIMITS.types.includes(img.mime)) return 'a type Claude doesn’t take'
+  if (Math.ceil(img.bytes / 3) * 4 > IMAGE_LIMITS.base64)
+    return 'over Claude’s 10 MB limit (about 7.5 MB as a file)'
+  if (side > IMAGE_LIMITS.side) return 'over 8,000 pixels a side'
+  return many && side > IMAGE_LIMITS.manySide
+    ? 'over 3,000 pixels a side, Claude’s limit with more than 20 images'
+    : null
+}
+
+/**
+ * The same limits for a picture a tool is about to return into this reply (a
+ * file card's, checked before you're asked), with room for every image one
+ * reply may read from your files.
+ */
+export function imageProblem(req: ChatRequest, img: ImageFacts): string | null {
+  return pictureProblem(img, pixelSet(req.context).size + AI_LIMITS.replyImages > IMAGE_LIMITS.many)
+}
+
 /**
  * The pictures that go, read once, as Claude takes them. One over its limits
  * goes as its text line (approved 2026-12-22; `left` says so on the reply);
@@ -123,7 +146,7 @@ async function picturesOf(
   req: ChatRequest
 ): Promise<{ data: Map<ContextImage, string>; left: boolean }> {
   const data = new Map<ContextImage, string>()
-  const sides = new Map<ContextImage, number>()
+  const facts = new Map<ContextImage, ImageFacts>()
   const mine = new Set(req.context.findLast((i) => i.role === 'user')?.images ?? [])
   let left = false
   const leave = (img: ContextImage, why: string): void => {
@@ -144,17 +167,17 @@ async function picturesOf(
     for (const img of pixelSet(req.context)) {
       const bytes = await img.load()
       const { width = 0, height = 0 } = inspectImage(bytes)
-      const text = b64(bytes)
-      sides.set(img, Math.max(width, height))
-      if (!IMAGE_LIMITS.types.includes(img.mime)) leave(img, 'a type Claude doesn’t take')
-      else if (text.length > IMAGE_LIMITS.base64) leave(img, 'over Claude’s 10 MB limit')
-      else if (sides.get(img)! > IMAGE_LIMITS.side) leave(img, 'over 8,000 pixels a side')
-      else data.set(img, text)
+      const f = { mime: img.mime, bytes: bytes.byteLength, width, height }
+      facts.set(img, f)
+      const why = pictureProblem(f, false)
+      if (why) leave(img, why)
+      else data.set(img, b64(bytes))
     }
   if (data.size > IMAGE_LIMITS.many)
-    for (const img of [...data.keys()])
-      if (sides.get(img)! > IMAGE_LIMITS.manySide)
-        leave(img, 'over 3,000 pixels a side, Claude’s limit with more than 20 images')
+    for (const img of [...data.keys()]) {
+      const why = pictureProblem(facts.get(img)!, true)
+      if (why) leave(img, why)
+    }
   return { data, left }
 }
 

@@ -18,6 +18,7 @@ import type { Cost, ModelInfo, ModelRef, UsageLine } from '@shared/providers/typ
 import type {
   ContextImage,
   ImageData,
+  ImageFacts,
   ImageOptions,
   JobHandle,
   ResultRef,
@@ -100,6 +101,8 @@ export interface ToolCallCtx {
   /** The chat up to this reply (messages queued meanwhile left out). */
   messages: Message[]
   signal: AbortSignal
+  /** Why the chat model wouldn't take this picture in the call's result (its provider's own limits), or null. */
+  imageProblem?: (img: ImageFacts) => string | null
 }
 
 /** What the card shows about a call (set from its checked arguments). */

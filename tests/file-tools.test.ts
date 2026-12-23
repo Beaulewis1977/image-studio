@@ -1768,6 +1768,55 @@ describe('Claude (1.13.0)', () => {
     expect(thinking(asked(e)[2])).toHaveLength(0)
   })
 
+  it('a picture over Claude’s own limits is refused on its card, never “Sent” (review 1, 4)', async () => {
+    const e = await setup('claude-picture', { claude: true })
+    const { pngChunk } = await import('../src/main/edits/png')
+    const base = photo(16, 12)
+    /** A PNG said to be `w` pixels wide, `bytes` long (a comment before its end). */
+    const png = (w: number, bytes: number): Buffer => {
+      const ihdr = Buffer.from(base.subarray(16, 29))
+      ihdr.writeUInt32BE(w, 0)
+      const pad = pngChunk('tEXt', Buffer.concat([Buffer.from('Note\0'), Buffer.alloc(bytes, 120)]))
+      return Buffer.concat([base.subarray(0, 8), pngChunk('IHDR', ihdr), pad, base.subarray(33)])
+    }
+    // Both under the file tool's own limits (15 MB, 40 MP).
+    await writeFile(join(e.art, 'heavy.png'), png(16, 8_000_000))
+    await writeFile(join(e.art, 'wide.png'), png(8_001, 10))
+    await writeFile(join(e.art, 'fits.png'), png(16, 7_000_000))
+    const readOf = (p: string): string =>
+      `fcall@0 read_file ${JSON.stringify({ folder: 'Art', path: p, from: null })}`
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(['Look', ...['heavy.png', 'wide.png', 'fits.png'].map(readOf)].join('\n'), {
+        chatModel: CLAUDE
+      })
+    )
+    const { a, t } = await cardIn(e, s.id, 'read_file', 'waiting', 2)
+    await e.h.ok(s.id, a.id, t.key)
+    const done = cards(reply(await e.h.idle(s.id)))
+    expect(done.map((c) => c.status)).toEqual(['refused', 'refused', 'done'])
+    expect(done[0].note).toMatch(/Claude’s 10 MB limit/)
+    expect(done[1].note).toMatch(/8,000 pixels/)
+    expect(done.map((c) => !!c.file?.sent)).toEqual([false, false, true])
+    const results = (asked(e)[1].messages as { content: Json[] }[]).at(-1)!.content
+    expect(results.slice(0, 2).map((r) => (r.content as Json[])[0].text)).toEqual([
+      'Not available.',
+      'Not available.'
+    ])
+    // The one sent really goes: exactly the bytes its card named.
+    const sent = (results[2].content as Json[]).find((x) => x.type === 'image')!
+    const bytes = Buffer.from((sent.source as { data: string }).data, 'base64')
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(done[2].file?.sha256)
+    expect((await lines(e)).filter((l) => l.sent)).toHaveLength(1)
+    // The same picture is fine for OpenAI (its card is offered).
+    const o = e.h.chat.createSession()
+    await e.h.chat.send(o.id, e.h.draft(`Look\n${readOf('heavy.png')}`))
+    const other = await cardIn(e, o.id, 'read_file', 'waiting')
+    await e.h.chat.confirm(o.id, other.a.id, other.t.key, false)
+    await e.h.idle(o.id)
+  })
+
   it('Cancel: nothing from it is sent, the file tools go, and so does the thinking (no 400)', async () => {
     const e = await setup('claude-cancel', { claude: true })
     const s = e.h.chat.createSession()

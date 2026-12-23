@@ -309,7 +309,8 @@ export class ToolRunner {
       turn,
       ...(user ? { user } : {}),
       messages,
-      signal: live.abort.signal
+      signal: live.abort.signal,
+      ...(live.imageProblem ? { imageProblem: live.imageProblem } : {})
     }
     const checked = await plugin.check(call.args, ctx)
     if (!checked.ok) {

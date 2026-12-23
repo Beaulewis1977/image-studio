@@ -371,6 +371,14 @@ export interface ImageDims {
   height?: number
 }
 
+/** An image as it would be sent (for a provider's own limits). */
+export interface ImageFacts {
+  mime: string
+  bytes: number
+  width: number
+  height: number
+}
+
 /** What a chat request holds, for an upper bound on its input. */
 export interface RequestSize {
   /** UTF-8 bytes of all its text (instructions, messages, tool calls and results, tool definitions). */
@@ -445,6 +453,13 @@ export interface ChatOps {
    * the request is sent whole from the app's copy.
    */
   carried?(req: ChatRequest): { tokens: number; from: number } | undefined
+  /**
+   * Why this provider wouldn't take a picture a tool is about to return into
+   * this reply (its own limits; 1.13.0), or null. Asked before a file card is
+   * offered, so what the card says was sent really goes. Absent: it takes any
+   * the app sends.
+   */
+  imageProblem?(req: ChatRequest, img: ImageFacts): string | null
   /** Pick up a turn after a restart (absent: the provider can't). `req`: the turn, rebuilt from the app's copy. */
   resume?(handle: JobHandle, req: ChatRequest, ctx: ChatContext): Promise<ChatOutcome>
   /** Stop it at the provider too, where the provider allows it. */
