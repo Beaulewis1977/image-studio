@@ -631,6 +631,41 @@ describe('review fixes (PR #27)', () => {
   })
 })
 
+describe('a chat reply with no usage reported (review 2, 6)', () => {
+  it.each(['chatnousage', 'chathalfusage'])('%s: counts what was held, never $0', async (how) => {
+    h = await chatHarness(`gemini-${how}`, {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    h.gemini.setScenario(how)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello', { mode: 'general', chatModel: GEMINI_CHAT }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const hold = h.jobs.forMessage(a.id)[0].hold!
+    expect(hold).toBeGreaterThan(0)
+    expect(a.cost!.usd).toBeCloseTo(hold, 12)
+    expect(a.cost!.unknown).toBe(false)
+    const t = h.spend.today()
+    expect([t.spent, t.reserved]).toEqual([a.cost!.usd, 0])
+    expect(a.notices!.join(' ')).toMatch(/Google didn’t report .* what was held for it is counted/)
+  })
+
+  it('a new model with no price: its cost stays unknown', async () => {
+    h = await chatHarness('gemini-new-nousage')
+    h.gemini.setScenario('chatnousage')
+    const model = { provider: 'google', model: 'gemini-5-flash' }
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello', { mode: 'general', chatModel: model }))
+    const waiting = async () => (await h!.messages(s.id)).find((m) => m.confirm?.card)
+    await until('its card', async () => !!(await waiting()), harnessChanged(h))
+    await h.ok(s.id, (await waiting())!.id)
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.cost!.unknown).toBe(true)
+    expect(h.spend.unpricedIn({ start: 0, end: Date.now() + 60_000 })).toEqual({ google: 1 })
+  })
+})
+
 describe('one image per send (Gemini’s count is 1)', () => {
   it('every Gemini image model offers a count of 1', async () => {
     const { mappedIds, modelInfo } = await import('../src/main/providers/gemini/capabilities')

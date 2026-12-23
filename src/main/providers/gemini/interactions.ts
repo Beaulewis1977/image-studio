@@ -615,11 +615,23 @@ export async function runChat(
       name: String(s.name ?? ''),
       args: s.arguments === null ? null : fillNulls(s.arguments ?? {}, defs.get(String(s.name)))
     }))
+  // Its whole usage: its input, and what it wrote or thought. Without it the
+  // reply settles at what was held for it, or stays unknown with no price
+  // (1.13.0, as for the others): never a known $0.
+  const whole =
+    typeof u?.total_input_tokens === 'number' &&
+    (typeof u.total_output_tokens === 'number' || typeof u.total_thought_tokens === 'number')
+  if (!whole)
+    ctx.emit({
+      type: 'notice',
+      text: 'Google didn’t report what this reply used, so what was held for it is counted.'
+    })
   return {
     status: status === 'incomplete' ? 'incomplete' : 'completed',
     ...(status === 'incomplete' ? { reason: 'max_output_tokens' } : {}),
     toolCalls,
-    usage: chatUsage(req.model, u),
+    usage: whole ? chatUsage(req.model, u) : [],
+    ...(whole ? {} : { usageMissing: true }),
     state: nextNote(req.model, req.context, known, turn)
   }
 }
