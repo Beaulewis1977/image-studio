@@ -78,6 +78,17 @@ without its record; and small fixes. No new dependencies, hosts or settings.
   tokens for it: its next step is sent from the app's copy, which doesn't
   have what the earlier steps' tools returned; the model may ask for it
   again (each call goes through the gate).
+- An OpenAI reply that doesn't finish normally, and whose usage OpenAI doesn't
+  report, is "may have been charged", as before 1.12.1: what was held for it
+  counts toward that day only (the daily cap) and isn't added to the month's
+  spend. That's one you stopped (also when it finished at OpenAI just as you
+  pressed Stop), one that failed or was cut off by the app closing, and one
+  read back later without usage. If OpenAI reports the usage later, that's
+  counted.
+- When a Stop can't be confirmed (OpenAI may still be running the reply), what
+  was held for it also goes at midnight, though it may still be charged. The
+  next start cancels it again and reads it back; its cost counts only if
+  OpenAI reports it.
 - Without the provider's words, a refused image or video says less about why
   (its kind and HTTP status), and the chat model can't correct itself from
   them. Send the prompt in Direct mode to see them: an error on a reply
