@@ -3752,6 +3752,8 @@ export class ChatService {
     // The app's tools ran and no later step has answered them yet: a reply
     // that ends now ends right after its tools.
     let afterTools = false
+    /** The edit tool was called for a painted edit (in any step). */
+    let editCalled = false
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
@@ -4094,6 +4096,19 @@ export class ChatService {
       // The reply goes on while the model calls the app's tools (built-in tools
       // run at the provider, inside the response).
       const last = !req.tools.length || !outcome.toolCalls.length
+      // A painted edit: whether one was made is known only when the reply ends,
+      // over all its steps (a model that can't be made to call the edit tool
+      // may read a skill first). A call that failed says why on its card; one
+      // that waits for what was read is made in a later step.
+      const reads = outcome.toolCalls.some(
+        (c) => FILE_TOOLS.includes(c.name) || c.name === LOAD_SKILL
+      )
+      if (!reads && outcome.toolCalls.some((c) => c.name === EDIT_IMAGE)) editCalled = true
+      if (last && forced && !resume && !editCalled && outcome.reason !== 'content_filter')
+        this.patch(sid, rt, asstId, (m) => ({
+          ...m,
+          notices: [...(m.notices ?? []), NO_EDIT]
+        }))
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
       // An image the provider's tool made that couldn't be saved keeps it open.
@@ -5983,6 +5998,10 @@ export function requestSize(req: ChatRequest): {
   }
   return { chars, images, files: fileSize(all) }
 }
+
+/** A painted edit whose reply ended without a call to the edit tool. */
+export const NO_EDIT =
+  'The chat model didn’t use the edit tool, so what you painted wasn’t changed. Send it again (say what to change), or use Direct mode.'
 
 /** The SVG to animate goes as text: at most this much (after cleaning). */
 const ANIMATE_SOURCE_MAX = 100 * 1024

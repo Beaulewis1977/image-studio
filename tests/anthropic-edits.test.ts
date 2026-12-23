@@ -2,6 +2,7 @@
 // by name only where the model takes that, and a reply that made no edit says
 // so. And Animate SVG with a Claude model.
 
+import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   ANIMATE_OUTPUT_TOKENS,
@@ -9,8 +10,9 @@ import {
   type Message,
   type ReplyImage
 } from '../src/shared/chat'
+import { SkillStore } from '../src/main/skills/store'
 import { mediaTools, type MediaToolDeps } from '../src/main/tools/media-tools'
-import { NO_EDIT } from '../src/main/providers/anthropic/messages'
+import { NO_EDIT } from '../src/main/chat/service'
 import { maskPng, photo } from './edit-fixtures'
 import {
   chatHarness,
@@ -35,7 +37,9 @@ const made = (m: Message): ReplyImage[] =>
   (m.items ?? []).filter((i): i is ReplyImage => i.type === 'image' && i.status === 'done')
 
 async function painted(text: string, chatModel: Draft['chatModel']): Promise<Message> {
-  h = await chatHarness('claude-mask', {}, { anthropic: true })
+  // The built-in skills, so load_skill is offered.
+  const skills = new SkillStore({ dataDir: tmpdir(), off: () => [], setOff: () => undefined })
+  h = await chatHarness('claude-mask', {}, { anthropic: true, skills })
   const s = h.chat.createSession()
   const up = (await h.uploads.add(photo(64, 48), 'photo.png')).asset
   const mask = await h.uploads.saveLayer('mask', up.id, maskPng(64, 48))
@@ -61,6 +65,23 @@ describe('a painted edit', () => {
     const a = await painted('Just talk about it', CLAUDE_CHAT)
     expect(made(a)).toHaveLength(0)
     expect(a.notices).toContain(NO_EDIT)
+  })
+
+  const SKILL = 'load_skill {"name":"logos-and-icons"}'
+  const EDIT = 'edit_image {"prompt":"A boat","image_ids":["img_1"]}'
+
+  it('a skill read first, then the edit: no word that nothing was edited (review 1, 7)', async () => {
+    const a = await painted(`Put a boat here\nfcall@0 ${SKILL}\nfcall@1 ${EDIT}`, CLAUDE_CHAT)
+    expect(posts()).toHaveLength(3)
+    expect(made(a)).toHaveLength(1)
+    expect(a.notices ?? []).not.toContain(NO_EDIT)
+  })
+
+  it('an edit that waited for a skill and was never made: the reply says so, once', async () => {
+    const a = await painted(`Put a boat here\nfcall@0 ${SKILL}\nfcall@0 ${EDIT}`, CLAUDE_CHAT)
+    expect(posts()).toHaveLength(2)
+    expect(made(a)).toHaveLength(0)
+    expect(a.notices!.filter((n) => n === NO_EDIT)).toHaveLength(1)
   })
 
   it('Haiku 5.5 takes a forced tool, once', async () => {
