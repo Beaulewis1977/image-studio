@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  ANTHROPIC_BASE,
   checkEndpointBase,
   DownloadGrants,
   GEMINI_BASE,
@@ -26,6 +27,7 @@ describe('custom endpoint bases', () => {
     expect(() => checkEndpointBase(OPENAI_BASE)).toThrow(/built-in/)
     expect(() => checkEndpointBase('https://api.openai.com/other')).toThrow(/built-in/)
     expect(() => checkEndpointBase(GEMINI_BASE)).toThrow(/built-in/)
+    expect(() => checkEndpointBase(ANTHROPIC_BASE)).toThrow(/built-in/)
   })
   it('fixtures and tests: the local fake servers only', () => {
     expect(checkEndpointBase('http://127.0.0.1:5000/v1', true)).toBe('http://127.0.0.1:5000/v1')

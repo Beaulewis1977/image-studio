@@ -2,7 +2,8 @@
 // and Trash items, the fake OpenAI server instead of the real API, and fake
 // names and paths only. Nothing here can reach a real key or api.openai.com:
 //  - the data lives in `.fixtures-data/` (never %APPDATA%\ImageStudio);
-//  - keys are only accepted in the fake form `sk-fake-…`;
+//  - keys are only accepted in the fake forms (`sk-fake-…`, `sk-ant-fake-…`,
+//    `AIza-fake-…`);
 //  - the API base must be the local fake server (checkApiBase).
 //
 // Sample data is written once, only where nothing exists yet (never
@@ -18,7 +19,7 @@ import type { Message } from '@shared/chat'
 import type { Asset, Project, Session, TrashItem } from '@shared/entities'
 import { sampleChats } from './chats'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
-import type { KeyBox } from '../services/secrets'
+import { keyFingerprint, MAX_KEYS, type KeyBox, type SecretsService } from '../services/secrets'
 import { encodePng, sampleImage } from './png'
 import { prepareSampleFolders } from './files'
 import { perfLibrary } from './perf'
@@ -80,8 +81,10 @@ export function fixturesLayout(
 export const fixturesKeyBox: KeyBox = {
   available: () => true,
   encrypt: async (plain) => {
-    if (!plain.startsWith('sk-fake-'))
-      throw new Error('Fixtures mode only takes fake keys (sk-fake-…), never a real one.')
+    if (!/^(sk-|sk-ant-|AIza-)fake-/.test(plain))
+      throw new Error(
+        'Fixtures mode only takes fake keys (sk-fake-…, sk-ant-fake-…, AIza-fake-…), never a real one.'
+      )
     return Buffer.from(`fixtures:${[...plain].reverse().join('')}`, 'utf8')
   },
   decrypt: async (data) => {
@@ -89,6 +92,38 @@ export const fixturesKeyBox: KeyBox = {
     if (!s.startsWith('fixtures:')) throw new Error('Not a fixtures key')
     return { result: [...s.slice('fixtures:'.length)].reverse().join('') }
   }
+}
+
+/**
+ * A provider's fake key in use, unless one that works already is (the
+ * fixtures folder is kept between runs, so it may hold keys of any name, or a
+ * fake key in an older form that isn't taken any more): the same key saved
+ * before is used again, and a name that's taken gets a number. With as many
+ * keys as a provider can have, none is added: one there that works is used,
+ * and with none the provider just has no working key (the app still starts).
+ */
+export async function seedFixtureKey(
+  secrets: Pick<SecretsService, 'get' | 'keyRef' | 'use' | 'add' | 'status'>,
+  provider: string,
+  name: string,
+  key: string
+): Promise<void> {
+  if (await secrets.get('api', provider)) return
+  const same = secrets.keyRef(provider, keyFingerprint(key).slice(0, 16))
+  if (same) return void (await secrets.use(provider, same.id))
+  const { keys = [], active } = secrets.status().providers[provider] ?? {}
+  if (keys.length >= MAX_KEYS) {
+    // The one in use last: with none that works, it's in use again.
+    for (const k of [...keys].sort((a, b) => Number(a.id === active) - Number(b.id === active))) {
+      await secrets.use(provider, k.id)
+      if (await secrets.get('api', provider)) return
+    }
+    return
+  }
+  const taken = keys.map((k) => k.name.toLowerCase())
+  let free = name
+  for (let n = 2; taken.includes(free.toLowerCase()); n++) free = `${name} ${n}`
+  await secrets.add(provider, free, key)
 }
 
 /** Write a file only if it doesn't exist (never overwrite). */

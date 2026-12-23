@@ -90,6 +90,7 @@ import { STARTER_PRESETS } from '@shared/starter-presets'
 import { clipLabel, coerceVideoOptions, videoInputProblem } from '@shared/video-options'
 import {
   addCosts,
+  boundLines,
   byProvider as costByProvider,
   costOf,
   familyOf,
@@ -106,7 +107,7 @@ import {
   type UsageLine
 } from '@shared/providers/types'
 import type { AppSettings } from '@shared/types'
-import { modelRefusal, type UsedModel } from '@shared/model-choice'
+import { modelRefusal, unusableWhy, type UsedModel } from '@shared/model-choice'
 import type { PendingCheck } from '@shared/api'
 import { log } from '../core/logger'
 import { coalesce, readNdjson } from '../core/ndjson'
@@ -1272,7 +1273,7 @@ export class ChatService {
     const p = this.d.registry.get(ref.provider)
     const lines = p?.estimate.videoBound?.(ref.model, options, promptBytes, inputs)
     if (!lines) return estimate
-    const bound = costOf(lines, this.d.registry.prices(), true)
+    const bound = costOf(boundLines(lines), this.d.registry.prices(), true)
     return bound.usd >= estimate.usd ? bound : estimate
   }
 
@@ -1480,7 +1481,7 @@ export class ChatService {
     const out = bound?.find((l) => l.unit === 'output_token')
     if (!bound || !reply || !out) return { lines: null, atMost: true }
     return {
-      lines: [...bound.filter((l) => l !== out), { ...out, quantity: reply }],
+      lines: boundLines([...bound.filter((l) => l !== out), { ...out, quantity: reply }]),
       atMost: true
     }
   }
@@ -2761,7 +2762,9 @@ export class ChatService {
     // A provider with no bounds at all: its estimate. One that can't bound this model: unknown (blocked).
     if (!bound) return estimate
     const lines = bound(ref.model, opts, promptBytes, inputs)
-    return lines ? costOf(lines, this.d.registry.prices(), true) : { ...estimate, unknown: true }
+    return lines
+      ? costOf(boundLines(lines), this.d.registry.prices(), true)
+      : { ...estimate, unknown: true }
   }
 
   /**
@@ -2782,7 +2785,7 @@ export class ChatService {
       // It can't be bounded (a new model past its known rates, 1.9.0): unknown,
       // so the daily cap stops it.
       return lines
-        ? costOf(lines, this.d.registry.prices(), true)
+        ? costOf(boundLines(lines), this.d.registry.prices(), true)
         : { lines: [], usd: 0, unknown: true, estimated: true }
     }
     const whole = sized(req)
@@ -2922,11 +2925,12 @@ export class ChatService {
     animate = false
   ): Cost {
     const size = requestSize(req)
+    const perToken = this.d.registry.get(send.chatModel.provider)?.estimate.charsPerToken ?? 4
     const linesFor = (s: ReturnType<typeof requestSize>, tokens = 0): UsageLine[] | null =>
       this.chatLines(
         send.chatModel,
-        // About 4 characters a token, as the providers' estimates count.
-        s.chars + 2000 + tokens * 4,
+        // Tokens as characters, at the rate the provider's estimate counts them.
+        s.chars + 2000 + tokens * perToken,
         s.images,
         s.files,
         req.maxOutputTokens
@@ -2971,8 +2975,14 @@ export class ChatService {
     }
     const mine = worst(send.chatModel)
     let cheaper: { ref: ModelRef; label: string; worstUsd: number } | undefined
-    for (const m of this.d.registry.catalog().models) {
+    const catalog = this.d.registry.catalog()
+    const hidden = this.d.settings().models.hidden
+    for (const m of catalog.models) {
       if (!m.chat?.functionTools || sameRef(m.ref, send.chatModel)) continue
+      // Never one a request would refuse: hidden, or shut down (1.13.0).
+      if (unusableWhy(catalog, m.ref, 'chat', new Date(this.now()), hidden)) continue
+      // Only one you can use: its provider has a key (1.13.0).
+      if (!this.d.registry.get(m.ref.provider)?.hasKey()) continue
       const w = worst(m.ref)
       if (w === null || (cheaper && w >= cheaper.worstUsd)) continue
       cheaper = { ref: m.ref, label: m.label, worstUsd: w }
@@ -3746,6 +3756,8 @@ export class ChatService {
     // The app's tools ran and no later step has answered them yet: a reply
     // that ends now ends right after its tools.
     let afterTools = false
+    /** The edit tool was called for a painted edit (in any step). */
+    let editCalled = false
     let lastOutcome: ChatOutcome | undefined
     let roundHold = 0
     const maxRounds = Math.max(1, this.d.maxToolRounds ?? MAX_TOOL_ROUNDS)
@@ -4088,6 +4100,12 @@ export class ChatService {
       // The reply goes on while the model calls the app's tools (built-in tools
       // run at the provider, inside the response).
       const last = !req.tools.length || !outcome.toolCalls.length
+      // A painted edit: a call that failed says why on its card; one that waits
+      // for what was read is made in a later step, so it doesn't count yet.
+      const reads = outcome.toolCalls.some(
+        (c) => FILE_TOOLS.includes(c.name) || c.name === LOAD_SKILL
+      )
+      if (!reads && outcome.toolCalls.some((c) => c.name === EDIT_IMAGE)) editCalled = true
       // Counted and saved before anything else is sent: after a restart only the
       // request under way is picked up (an earlier round's tools never run again).
       // An image the provider's tool made that couldn't be saved keeps it open.
@@ -4096,9 +4114,16 @@ export class ChatService {
         rt,
         asstId,
         job.id,
-        // No usage reported: exactly what was held for it (never less).
+        // No usage reported: exactly what was held for it (never less), and
+        // still unknown when its price is.
         outcome.usageMissing
-          ? heldAs(job.hold ?? roundHold, 'chat', send.chatModel.provider, send.chatModel.model)
+          ? heldAs(
+              job.hold ?? roundHold,
+              'chat',
+              send.chatModel.provider,
+              send.chatModel.model,
+              estimate.unknown
+            )
           : costOf(outcome.usage, this.d.registry.prices()),
         {
           final: last,
@@ -4142,6 +4167,11 @@ export class ChatService {
       const skillStep = outcome.toolCalls.some((c) => FILE_TOOLS.includes(c.name))
         ? ('file' as const)
         : outcome.toolCalls.some((c) => c.name === LOAD_SKILL)
+      // Asked with what this step's tools returned so far: it goes with it.
+      const asked = req
+      live.imageProblem = (img) =>
+        provider.chat?.imageProblem?.({ ...asked, context: [...asked.context, ...results] }, img) ??
+        null
       for (const call of outcome.toolCalls) {
         const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user, skillStep)
         toolCost = addCosts(toolCost, r.cost)
@@ -4192,6 +4222,11 @@ export class ChatService {
     // It ended right after its tools ran (whichever exit): each call goes back
     // with its result next turn.
     if (afterTools) closeAfterTools()
+    // A painted edit whose reply ended, whichever way (its last answer, Skip,
+    // the daily cap, "Send now", the step limit…), with no call to the edit
+    // tool in any step: it says so, here only.
+    if (forced && !resume && !editCalled && lastOutcome?.reason !== 'content_filter')
+      this.patch(sid, rt, asstId, (m) => ({ ...m, notices: [...(m.notices ?? []), NO_EDIT] }))
     // The provider's note for the next message: only one that's kept by the
     // app's own items and sent back whole (Gemini's steps). OpenAI's stored
     // response is only continued inside a reply (1.12.1): the next message
@@ -5968,6 +6003,10 @@ export function requestSize(req: ChatRequest): {
   }
   return { chars, images, files: fileSize(all) }
 }
+
+/** A painted edit whose reply ended without a call to the edit tool. */
+export const NO_EDIT =
+  'The chat model didn’t use the edit tool, so what you painted wasn’t changed. Send it again (say what to change), or use Direct mode.'
 
 /** The SVG to animate goes as text: at most this much (after cleaning). */
 const ANIMATE_SOURCE_MAX = 100 * 1024

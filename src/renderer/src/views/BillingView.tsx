@@ -390,7 +390,11 @@ export function BillingView() {
               <Card
                 key={c.provider}
                 title={
-                  c.provider === 'google' ? 'Google AI Pro monthly credit' : `${c.label} credit`
+                  c.provider === 'google'
+                    ? 'Google AI Pro monthly credit'
+                    : c.provider === 'anthropic'
+                      ? 'Anthropic monthly API credit'
+                      : `${c.label} credit`
                 }
                 actions={
                   <Button
@@ -400,7 +404,11 @@ export function BillingView() {
                       set({
                         view: 'settings',
                         settingsSection:
-                          c.provider === 'google' ? 'billing.google-credit' : 'billing.credit'
+                          c.provider === 'google'
+                            ? 'billing.google-credit'
+                            : c.provider === 'anthropic'
+                              ? 'billing.anthropic-credit'
+                              : 'billing.credit'
                       })
                     }
                   >

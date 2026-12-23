@@ -568,6 +568,38 @@ const AccountSection = memo(function AccountSection() {
           </Row>
         </SettingItem>
       </SettingsSub>
+      <SettingsSub id="account-anthropic">
+        <SettingItem id="account.anthropic-keys">
+          <Row
+            stack
+            label="Anthropic API keys"
+            hint="Use a key tied to one workspace (its own, with a spend limit, is best): the Claude Console asks for its scope when you create it. Saved encrypted with Windows; shown masked, never logged, and only ever sent to api.anthropic.com. The app never uses your Claude sign-in or subscription."
+          >
+            <ProviderKeyList
+              provider="anthropic"
+              label="Anthropic"
+              placeholder="sk-ant-…"
+              keysPage="https://platform.claude.com/keys/api-keys"
+              keysPageLabel="Create a key in the Claude Console"
+              onKeyInUseChanged={async () => {
+                set({ models: await api.models() })
+              }}
+            />
+          </Row>
+        </SettingItem>
+        <SettingItem id="account.anthropic-models">
+          <Row
+            stack
+            label="Claude models available"
+            hint="Test the connection (free), and the Claude chat models the app knows that your key can use. Claude makes no images: in Chat mode it uses the image and video models you pick. A chat model it doesn’t know yet shows as New: until you enter its prices, every request asks first, and the daily cap stops it. Anthropic deletes what’s sent within 30 days and doesn’t train on it by default: privacy.claude.com."
+          >
+            <div className="space-y-3">
+              <ProviderConnectionTest provider="anthropic" label="Anthropic" />
+              <ModelsAvailable provider="anthropic" label="Anthropic" />
+            </div>
+          </Row>
+        </SettingItem>
+      </SettingsSub>
       <SettingsSub id="account-custom">
         <SettingItem id="account.custom-endpoints">
           <Row
@@ -983,6 +1015,14 @@ const BillingSection = memo(function BillingSection() {
       <SettingItem id="billing.google-credit">
         <CreditFields spending={spending} save={updateSpending} provider="google" label="Google" />
       </SettingItem>
+      <SettingItem id="billing.anthropic-credit">
+        <CreditFields
+          spending={spending}
+          save={updateSpending}
+          provider="anthropic"
+          label="Anthropic"
+        />
+      </SettingItem>
       <SettingItem id="billing.budgets">
         <BudgetFields
           spending={spending}
@@ -990,6 +1030,7 @@ const BillingSection = memo(function BillingSection() {
           providers={[
             { id: 'openai', label: 'OpenAI' },
             { id: 'google', label: 'Google Gemini' },
+            { id: 'anthropic', label: 'Anthropic' },
             ...customProviders.map((p) => ({ id: p.id, label: p.label }))
           ]}
         />
@@ -1412,14 +1453,17 @@ const AdvancedSection = memo(function AdvancedSection() {
 /** What the app talks to (under the page's title). */
 function SettingsIntro() {
   const google = useApp((s) => !!s.keys?.providers.google?.active)
+  const anthropic = useApp((s) => !!s.keys?.providers.anthropic?.active)
   const catalog = useApp((s) => s.models.catalog)
   const customProviders = customProvidersOf(catalog)
   return (
     <p className="mt-1 text-[13px] text-muted-foreground">
       Everything stays on this PC. The app only talks to the providers you add (now:{' '}
-      {['api.openai.com', ...(google ? ['generativelanguage.googleapis.com/v1beta'] : [])].join(
-        ', '
-      )}
+      {[
+        'api.openai.com',
+        ...(google ? ['generativelanguage.googleapis.com/v1beta'] : []),
+        ...(anthropic ? ['api.anthropic.com/v1'] : [])
+      ].join(', ')}
       {customProviders.length
         ? `, and the custom endpoints you added: ${customProviders.map((p) => p.label).join(', ')}`
         : ''}

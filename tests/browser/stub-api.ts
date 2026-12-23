@@ -126,6 +126,8 @@ function stubCatalog(hasKey: boolean, fake: boolean, custom = false): Catalog {
       { id: 'openai', label: 'OpenAI', kind: 'builtin', hasKey, ...(hasKey ? { fetchedAt } : {}) },
       // Google Gemini is always registered (Phase 9a); no key in the stub, so no models.
       { id: 'google', label: 'Google Gemini', kind: 'builtin', hasKey: false },
+      // Anthropic too (1.13.0).
+      { id: 'anthropic', label: 'Anthropic', kind: 'builtin', hasKey: false },
       ...(fake
         ? [
             {

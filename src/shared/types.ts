@@ -369,7 +369,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
     overall: { enabled: false, usd: 100, hardStop: false },
     video: { ...DEFAULT_VIDEO_BUDGET },
     batch: { ...DEFAULT_BATCH_BUDGET },
-    providers: { openai: DEFAULT_PROVIDER_SPENDING, google: DEFAULT_GOOGLE_SPENDING }
+    providers: {
+      openai: DEFAULT_PROVIDER_SPENDING,
+      google: DEFAULT_GOOGLE_SPENDING,
+      anthropic: DEFAULT_PROVIDER_SPENDING
+    }
   },
   advanced: { resumableChats: true },
   edits: { ...DEFAULT_EDIT_SETTINGS },

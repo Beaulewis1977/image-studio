@@ -4,9 +4,16 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { keyProblem, maskKey, SecretsService } from '../src/main/services/secrets'
-import { fixturesKeyBox } from '../src/main/fixtures'
+import { keyFingerprint, keyProblem, maskKey, SecretsService } from '../src/main/services/secrets'
+import {
+  FIXTURES_ADMIN_KEY,
+  FIXTURES_KEY,
+  fixturesKeyBox,
+  seedFixtureKey
+} from '../src/main/fixtures'
 import { log, redact, setLogDir } from '../src/main/core/logger'
+import { FAKE_ANTHROPIC_KEY } from '../tools/fake-anthropic/server'
+import { FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
 import { makeTemp, removeTemp, testKeyBox } from './helpers'
 
 const KEY = 'sk-proj-Q7vR2mN8xL4kP9sT1wY6zA3bC5dE0fG'
@@ -291,7 +298,148 @@ describe('several keys per provider (Phase 9a)', () => {
   })
 })
 
+describe('a key pasted into another provider’s field (1.13.0)', () => {
+  const CLAUDE = 'sk-ant-api03-Q7vR2mN8xL4kP9sT1wY6zA3b'
+  const CLAUDE_ADMIN = 'sk-ant-admin01-Q7vR2mN8xL4kP9sT1wY6z'
+  const GOOGLE = 'AIzaSyD-fake-google-key-0123456789abcd'
+
+  it.each([
+    ['openai', CLAUDE],
+    ['openai', CLAUDE_ADMIN],
+    ['openai', GOOGLE],
+    ['anthropic', KEY],
+    ['anthropic', CLAUDE_ADMIN],
+    ['anthropic', GOOGLE],
+    ['google', KEY],
+    ['google', CLAUDE]
+  ])('%s: refused before it’s saved or used', async (provider, key) => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    // What starts the models refresh (index.ts): never told of it.
+    let changed = 0
+    s.onChange(() => changed++)
+    await expect(s.add(provider, 'Mine', key)).rejects.toThrow(/key/)
+    if (provider === 'openai') {
+      await expect(s.set('api', key)).rejects.toThrow(/key/)
+      await expect(s.set('admin', key)).rejects.toThrow(/key/)
+    }
+    await s.flush()
+    expect(changed).toBe(0)
+    expect(s.has('api', provider)).toBe(false)
+    expect(await s.get('api', provider)).toBeNull()
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('one saved by an older version is never handed out', async () => {
+    const box = testKeyBox()
+    const { keyFingerprint } = await import('../src/main/services/secrets')
+    const enc = (await box.encrypt(CLAUDE)).toString('base64')
+    const api = { enc, fp: keyFingerprint(CLAUDE), masked: maskKey(CLAUDE), addedAt: 5, v: 2 }
+    await writeFile(join(dir, 'secrets.json'), JSON.stringify({ version: 1, keys: { api } }))
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], box)
+    await s.load()
+    expect(await s.get('api')).toBeNull()
+    expect(await s.get('api')).toBeNull()
+  })
+
+  it('your own endpoint on Claude’s API still takes its Claude key', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], testKeyBox())
+    await s.load()
+    const base = 'https://api.anthropic.com/v1'
+    await s.add('custom-abc', 'Key 1', CLAUDE, base)
+    expect(await s.getFor('custom-abc', base)).toBe(CLAUDE)
+  })
+})
+
 describe('fixtures mode keys', () => {
+  /** A kept fixtures folder with these Gemini keys, the last one in use (as an older version saved them). */
+  async function keptFolder(names: [string, string][]): Promise<SecretsService> {
+    const keys = await Promise.all(
+      names.map(async ([name, key], i) => ({
+        id: `g${i}`,
+        name,
+        enc: (await fixturesKeyBox.encrypt(key)).toString('base64'),
+        fp: keyFingerprint(key),
+        masked: maskKey(key),
+        addedAt: 1,
+        v: 2
+      }))
+    )
+    const google = { keys, active: keys.at(-1)!.id }
+    await writeFile(
+      join(dir, 'secrets.json'),
+      JSON.stringify({ version: 1, keys: {}, providers: { google } })
+    )
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], fixturesKeyBox)
+    await s.load()
+    return s
+  }
+  const OLD = 'sk-fake-gemini-ok-0123456789abcd'
+  const seed = (s: SecretsService): Promise<void> =>
+    seedFixtureKey(s, 'google', 'Personal', FAKE_GEMINI_KEY)
+
+  it('a kept folder starts whatever its keys are called (review 2, 4)', async () => {
+    const s = await keptFolder([
+      ['Personal', OLD],
+      ['personal 2', OLD.replace('0123', '4567')],
+      ['Mine', OLD.replace('0123', '8901')]
+    ])
+    await seed(s)
+    expect(await s.get('api', 'google')).toBe(FAKE_GEMINI_KEY)
+    expect(s.status().providers.google.keys.map((k) => k.name)).toEqual([
+      'Personal',
+      'personal 2',
+      'Mine',
+      'Personal 3'
+    ])
+    // The next start changes nothing.
+    await seed(s)
+    expect(s.status().providers.google.keys).toHaveLength(4)
+  })
+
+  it('the same key saved under another name is used again; one of yours that works stays in use', async () => {
+    const s = await keptFolder([
+      ['Mine', FAKE_GEMINI_KEY],
+      ['Personal', OLD]
+    ])
+    await seed(s)
+    expect(s.status().providers.google.active).toBe('g0')
+    const other = FAKE_GEMINI_KEY.replace('0123', '4567')
+    await s.add('google', 'Other', other)
+    await seed(s)
+    expect(await s.get('api', 'google')).toBe(other)
+  })
+
+  it('a kept folder with 20 keys starts: none is added (review re-check, 2)', async () => {
+    const old = Array.from({ length: 20 }, (_, i): [string, string] => [
+      `Key ${i + 1}`,
+      OLD.replace('0123', String(1000 + i))
+    ])
+    // None works any more: all kept, the same one in use.
+    let s = await keptFolder(old)
+    await seed(s)
+    expect(s.status().providers.google.keys.map((k) => k.name)).toEqual(old.map(([n]) => n))
+    expect(s.status().providers.google.active).toBe('g19')
+    // One of them works: it's used.
+    old[7][1] = FAKE_GEMINI_KEY.replace('0123', '4567')
+    s = await keptFolder(old)
+    await seed(s)
+    expect(await s.get('api', 'google')).toBe(old[7][1])
+    expect(s.status().providers.google.keys).toHaveLength(20)
+  })
+
+  it('every fake key fixtures mode saves is taken in its own field', async () => {
+    const s = new SecretsService(join(dir, 'secrets.json'), [dir], fixturesKeyBox)
+    await s.load()
+    await s.set('api', FIXTURES_KEY)
+    await s.set('admin', FIXTURES_ADMIN_KEY)
+    await s.add('google', 'Personal', FAKE_GEMINI_KEY)
+    await s.add('anthropic', 'Image Studio', FAKE_ANTHROPIC_KEY)
+    expect(await s.get('api')).toBe(FIXTURES_KEY)
+    expect(await s.get('api', 'google')).toBe(FAKE_GEMINI_KEY)
+    expect(await s.get('api', 'anthropic')).toBe(FAKE_ANTHROPIC_KEY)
+  })
+
   it('only fake keys are accepted (a real key is never stored without real encryption)', async () => {
     const s = new SecretsService(join(dir, 'secrets.json'), [dir], fixturesKeyBox)
     await s.load()

@@ -498,6 +498,7 @@ export class SpendLedger {
 const LABELS: Record<string, string> = {
   openai: 'OpenAI',
   google: 'Google Gemini',
+  anthropic: 'Anthropic',
   fakeco: 'Fakeco'
 }
 

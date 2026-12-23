@@ -397,7 +397,11 @@ export function ProviderKeyList({
             setValue(e.target.value)
             setError(null)
           }}
-          placeholder={fixtures ? 'sk-fake-ok-…' : placeholder}
+          placeholder={
+            fixtures
+              ? `${/^(sk-ant|AIza|sk)/.exec(placeholder)?.[0] ?? 'sk'}-fake-ok-…`
+              : placeholder
+          }
           aria-label={`New ${label} key`}
           aria-invalid={!!error}
           className="max-w-[300px] font-mono"

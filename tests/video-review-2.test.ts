@@ -65,7 +65,7 @@ const videoPosts = () =>
 /** Anything sent to Google about one interaction (GET or DELETE by id). */
 const byId = () => h!.gemini.calls.filter((c) => c.path.startsWith('/v1beta/interactions/'))
 const scenario = (name: string) =>
-  (h!.geminiKey.value = h!.geminiKey.value.replace(/^(sk-fake-gemini-)[a-z]+-/, `$1${name}-`))
+  (h!.geminiKey.value = h!.geminiKey.value.replace(/^(AIza-fake-gemini-)[a-z]+-/, `$1${name}-`))
 
 async function harness(name: string, patch: HarnessSettings = {}) {
   h = await chatHarness(name, patch)

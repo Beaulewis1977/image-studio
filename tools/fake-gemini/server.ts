@@ -6,14 +6,16 @@
 //   - in a stateless turn after a function call, the model's thought step
 //     comes back with its signature (else 400 missing_thought_signature,
 //     as Google documents).
-// Scenarios: the key `sk-fake-gemini-<scenario>-…`, or setScenario():
+// Scenarios: the key `AIza-fake-gemini-<scenario>-…`, or setScenario():
 //   ok · invalid (401) · payment (402) · permission (403) · rate (429)
 //   blocked (image_safety) · noimage (no picture comes back) · busy (503) ·
 //   quietnoimage (as noimage, and the chat model calls its tool with no text
 //   before it: 1.9.2)
 //   midstream (an error event after some text) · nousage (an image comes back
 //   with no usage) · triple (three images in one reply, each billed) ·
-//   triplenousage (three images, no usage)
+//   triplenousage (three images, no usage) · chatnousage (a chat reply with no
+//   usage) · chathalfusage (its input only) ·
+//   chatnooutput (its input and thinking, no output) · chatzerousage (both 0)
 // Video (Gemini Omni, Phase 9b): `store: false` and `stream: true` only (it
 // refuses `store: true`, `background`, `task` and a missing duration), the
 // clip inline in the stream; nothing is kept, and there's nothing to GET by
@@ -37,7 +39,14 @@ import { echoed, isScripted, scriptedCalls, stepOf } from '../fake-script'
 
 type Json = Record<string, unknown>
 
-export const FAKE_GEMINI_KEY = 'sk-fake-gemini-ok-0123456789abcd'
+export const FAKE_GEMINI_KEY = 'AIza-fake-gemini-ok-0123456789abcd'
+
+/** Chat scenarios whose usage isn't whole. */
+const CHAT_USAGE: Record<string, (input: number) => Json> = {
+  chathalfusage: (n) => ({ total_input_tokens: n }),
+  chatnooutput: (n) => ({ total_input_tokens: n, total_thought_tokens: 30 }),
+  chatzerousage: () => ({ total_input_tokens: 0, total_output_tokens: 0 })
+}
 
 /**
  * The models the fake lists: mapped ones; a chat model the map doesn't know
@@ -204,7 +213,7 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const key = String(req.headers['x-goog-api-key'] ?? '')
-    const fromKey = /^sk-fake-gemini-([a-z]+)-/.exec(key)?.[1]
+    const fromKey = /^AIza-fake-gemini-([a-z]+)-/.exec(key)?.[1]
     const scenario = fromKey && fromKey !== 'ok' ? fromKey : current
     calls.push({
       method: req.method ?? 'GET',
@@ -532,12 +541,18 @@ export async function startFakeGemini(opts: { scenario?: string } = {}): Promise
           id,
           status,
           model,
-          usage: {
-            total_input_tokens: inTokens,
-            total_output_tokens: Math.ceil(reply.length / 4),
-            total_thought_tokens: 30,
-            total_tokens: inTokens + Math.ceil(reply.length / 4) + 30
-          }
+          ...(scenario === 'chatnousage'
+            ? {}
+            : CHAT_USAGE[scenario]
+              ? { usage: CHAT_USAGE[scenario](inTokens) }
+              : {
+                  usage: {
+                    total_input_tokens: inTokens,
+                    total_output_tokens: Math.ceil(reply.length / 4),
+                    total_thought_tokens: 30,
+                    total_tokens: inTokens + Math.ceil(reply.length / 4) + 30
+                  }
+                })
         }
       })
       res.end()

@@ -78,6 +78,9 @@ export function keyFingerprint(key: string): string {
   return createHash('sha256').update(key, 'utf8').digest('hex')
 }
 
+/** The most keys one provider can have. */
+export const MAX_KEYS = 20
+
 /** Keys shorter than this show no characters at all in their mask. */
 const MASK_MIN = 12
 
@@ -99,12 +102,34 @@ export function shownMask(provider: string, masked: string): string {
   return `••••${masked.slice(-4)}`
 }
 
+/**
+ * Why a key can't be this provider's own (1.13.0): each built-in provider's
+ * keys have a form the others' don't, so one pasted into the wrong field is
+ * never saved, nor sent to the wrong company. OpenAI's start with "sk-"
+ * (Anthropic's, Admin keys too, with "sk-ant-"); Google's with neither. A
+ * custom endpoint takes any key (your own endpoint on Claude's API, say).
+ */
+export function foreignKey(key: string, provider: string): string | null {
+  const claude = key.startsWith('sk-ant-')
+  if (provider === 'openai' && claude)
+    return 'That’s an Anthropic key: add it under Anthropic instead. OpenAI keys start with “sk-”, not “sk-ant-”.'
+  if (provider === 'openai' && !key.startsWith('sk-')) return 'OpenAI keys start with “sk-”.'
+  if (provider === 'anthropic' && !claude) return 'Claude API keys start with “sk-ant-”.'
+  if (provider === 'google' && key.startsWith('sk-'))
+    return `That’s ${claude ? 'an Anthropic' : 'an OpenAI'} key, not a Gemini one: add it under its own provider.`
+  return null
+}
+
 /** Why a pasted value isn't a key for this provider, or null when it looks like one. */
 export function keyProblem(key: string, provider: string = LEGACY_PROVIDER): string | null {
   const k = key.trim()
   if (!k) return 'Paste a key.'
   if (/\s/.test(k)) return 'A key has no spaces or line breaks.'
-  if (provider === 'openai' && !k.startsWith('sk-')) return 'OpenAI keys start with “sk-”.'
+  const foreign = foreignKey(k, provider)
+  if (foreign) return foreign
+  // An Admin key can't chat and manages the whole organization: never saved here.
+  if (provider === 'anthropic' && k.startsWith('sk-ant-admin'))
+    return 'That’s an Admin key: use a normal Claude API key, tied to one workspace.'
   // A custom endpoint's key (Phase 10a) may be short (a local server's own).
   const min = provider.startsWith('custom-') ? 1 : 20
   if (k.length < min || k.length > 512) return 'That doesn’t look like a whole key.'
@@ -318,7 +343,8 @@ export class SecretsService {
     if (p?.keys.some((x) => x.fp === stored.fp)) throw new KeyError('That key is saved already.')
     if (p?.keys.some((x) => x.name.toLowerCase() === n.toLowerCase()))
       throw new KeyError('A key with that name is saved already.')
-    if ((p?.keys.length ?? 0) >= 20) throw new KeyError('At most 20 keys per provider.')
+    if ((p?.keys.length ?? 0) >= MAX_KEYS)
+      throw new KeyError(`At most ${MAX_KEYS} keys per provider.`)
     const id = randomUUID()
     await this.save(provider, (d) => {
       d.keys.push({ ...stored, id, name: n })
@@ -525,8 +551,13 @@ export class SecretsService {
       return null
     }
     const key = out.result
-    this.cache.set(slot, key)
     registerSecret(key)
+    // Saved in the wrong provider's field by an older version: never used.
+    if (foreignKey(key, provider)) {
+      log.warn(`A saved ${provider} key is another provider's, so it isn't used: remove it`)
+      return null
+    }
+    this.cache.set(slot, key)
     if (saved.v !== SECRET_FORMAT || out.shouldReEncrypt) {
       // Re-encrypt; the stored copy is replaced only once the new one exists.
       try {

@@ -3,7 +3,7 @@
 // Moved here unchanged from service.ts.
 
 import type { ConfirmNeed, Message } from '@shared/chat'
-import type { JobHandle, Provider } from '../providers/types'
+import type { ImageFacts, JobHandle, Provider } from '../providers/types'
 import type { SessionLog } from './session-log'
 
 export interface Live {
@@ -40,6 +40,8 @@ export interface Live {
    */
   endsAfterStep?: 'limits' | 'charged' | 'files'
   provider?: Provider
+  /** Why the chat model wouldn't take a picture a tool would return now (its provider's limits), or null. */
+  imageProblem?: (img: ImageFacts) => string | null
   handle?: JobHandle
   /** Why it's being stopped. */
   stopping?: 'stop' | 'now'

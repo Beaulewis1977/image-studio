@@ -36,7 +36,7 @@ export function parseEndpoints(raw: unknown, fake = false): EndpointsFile {
     }
     try {
       // The same checks as when it was added (a hand-edited file can't add a host).
-      r.data.base = checkEndpointBase(r.data.base, fake)
+      r.data.base = checkEndpointBase(r.data.base, fake, true)
     } catch {
       log.warn(`Endpoint ${r.data.id} has an address the app doesn’t allow; it was left out.`)
       continue

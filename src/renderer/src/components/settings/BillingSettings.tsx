@@ -102,6 +102,19 @@ const COPY: Record<string, CreditCopy> = {
       'Google: Gemini API usage with a paid key (chat and images). Untick a kind of spend it doesn’t cover for you.',
     start: { monthlyUsd: 10, rollsOver: true, paidFallback: true },
     rollover: true
+  },
+  anthropic: {
+    label: 'Anthropic monthly API credit',
+    hint: 'The Claude API credit that comes with a Claude Max ($100 a month), Ultra ($200) or Team plan, once you’ve claimed it on claude.ai (Settings → Billing) for your Claude Console organization. It renews each billing cycle and doesn’t roll over. Anthropic has no API for the balance: enter what the Console’s Billing page shows.',
+    renews: 'The day of the month your Claude plan renews',
+    balance: 'Your credit left, as the Claude Console’s Billing page shows it.',
+    fallback: 'I have bought credits or auto-reload',
+    fallbackHint:
+      'On: past the free credit, Anthropic uses the credits you bought (billed to your card), and the app asks before anything goes past it. Off: Anthropic refuses requests once the credit is used up.',
+    covers:
+      'Anthropic: all Claude API usage in the linked organization (other apps’ too, so match the balance now and then; not Claude Code). Untick a kind of spend it doesn’t cover for you.',
+    start: { monthlyUsd: 100, rollsOver: false, paidFallback: false },
+    rollover: false
   }
 }
 

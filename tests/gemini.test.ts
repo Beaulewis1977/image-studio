@@ -9,13 +9,12 @@ import { ProviderError, type ContextImage, type ContextItem } from '../src/main/
 import { geminiError, classifyGeminiError } from '../src/main/providers/gemini/errors'
 import { boundImage, geminiPrices, chatHint } from '../src/main/providers/gemini/prices'
 import {
-  fillNulls,
-  geminiSchema,
   imageUsage,
   knownSteps,
   runImages,
   toInput
 } from '../src/main/providers/gemini/interactions'
+import { fillNulls, plainSchema } from '../src/main/providers/plain-schema'
 import { GeminiClient } from '../src/main/providers/gemini/client'
 import { createFetcher, createStreamFetcher } from '../src/main/net/http'
 import { startFakeGemini, FAKE_GEMINI_KEY } from '../tools/fake-gemini/server'
@@ -141,7 +140,7 @@ describe('tool schemas', () => {
     required: ['prompt', 'count', 'mode']
   }
   it('strict-mode nullables become optional fields Gemini takes', () => {
-    expect(geminiSchema(schema)).toEqual({
+    expect(plainSchema(schema)).toEqual({
       type: 'object',
       properties: {
         prompt: { type: 'string' },
@@ -629,6 +628,47 @@ describe('review fixes (PR #27)', () => {
     expect(input.filter((x) => x.type === 'thought' && x.signature).length).toBe(2)
     expect(input.some((x) => x.type === 'function_call')).toBe(true)
     expect(input.some((x) => x.type === 'function_result')).toBe(true)
+  })
+})
+
+describe('a chat reply with no usage reported (review 2, 6)', () => {
+  it.each([
+    'chatnousage',
+    'chathalfusage',
+    // Review re-check, 1: no output reported beside its thinking, and both 0 though it wrote text.
+    'chatnooutput',
+    'chatzerousage'
+  ])('%s: counts what was held, never less', async (how) => {
+    h = await chatHarness(`gemini-${how}`, {
+      spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } }
+    })
+    h.gemini.setScenario(how)
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello', { mode: 'general', chatModel: GEMINI_CHAT }))
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    const hold = h.jobs.forMessage(a.id)[0].hold!
+    expect(hold).toBeGreaterThan(0)
+    expect(a.cost!.usd).toBeCloseTo(hold, 12)
+    expect(a.cost!.unknown).toBe(false)
+    const t = h.spend.today()
+    expect([t.spent, t.reserved]).toEqual([a.cost!.usd, 0])
+    expect(a.notices!.join(' ')).toMatch(/Google didn’t report .* what was held for it is counted/)
+  })
+
+  it('a new model with no price: its cost stays unknown', async () => {
+    h = await chatHarness('gemini-new-nousage')
+    h.gemini.setScenario('chatnousage')
+    const model = { provider: 'google', model: 'gemini-5-flash' }
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, h.draft('Hello', { mode: 'general', chatModel: model }))
+    const waiting = async () => (await h!.messages(s.id)).find((m) => m.confirm?.card)
+    await until('its card', async () => !!(await waiting()), harnessChanged(h))
+    await h.ok(s.id, (await waiting())!.id)
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(a.cost!.unknown).toBe(true)
+    expect(h.spend.unpricedIn({ start: 0, end: Date.now() + 60_000 })).toEqual({ google: 1 })
   })
 })
 

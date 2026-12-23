@@ -19,6 +19,11 @@ import type { ProviderDates } from '@shared/api'
 import type { AppInfo, ConnectionResult, ThemePref } from '@shared/types'
 import { startFakeOpenAI, type FakeOpenAI } from '@tools/fake-openai/server'
 import { solidJpeg } from '@tools/fake-openai/jpeg'
+import {
+  FAKE_ANTHROPIC_KEY,
+  startFakeAnthropic,
+  type FakeAnthropic
+} from '@tools/fake-anthropic/server'
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '@tools/fake-gemini/server'
 import { startFakeCompat, type FakeCompat } from '@tools/fake-compat/server'
 import { ChatService } from './chat/service'
@@ -39,6 +44,7 @@ import {
   DownloadGrants,
   ToolDownloads,
   installFetchGuard,
+  ANTHROPIC_BASE,
   GEMINI_BASE,
   isLoopbackOrigin,
   OPENAI_BASE,
@@ -55,6 +61,10 @@ import { TextStore } from './skills/texts'
 import { OpenAIClient } from './providers/openai/client'
 import { ModelsService } from './providers/openai/models-service'
 import { OpenAIProvider } from './providers/openai/provider'
+import { ANTHROPIC_ID } from './providers/anthropic/capabilities'
+import { AnthropicClient } from './providers/anthropic/client'
+import { AnthropicModels } from './providers/anthropic/models'
+import { AnthropicProvider } from './providers/anthropic/provider'
 import { GEMINI_ID } from './providers/gemini/capabilities'
 import { GeminiClient } from './providers/gemini/client'
 import { GeminiModels } from './providers/gemini/models'
@@ -98,7 +108,8 @@ import {
   fixturesKeyBox,
   fixturesLayout,
   isPackagedRoot,
-  prepareFixtures
+  prepareFixtures,
+  seedFixtureKey
 } from './fixtures'
 import { fixtureImageCount } from './fixtures/perf'
 import { fixtureChatCount } from './fixtures/long-chat'
@@ -282,9 +293,11 @@ async function main(): Promise<void> {
 
   let fake: FakeOpenAI | undefined
   let fakeGemini: FakeGemini | undefined
+  let fakeAnthropic: FakeAnthropic | undefined
   let fakeCompat: FakeCompat | undefined
   let fakeco: { close(): Promise<void> } | undefined
   let geminiBase: string
+  let anthropicBase: string
   if (layout) {
     await prepareFixtures(layout, {
       empty: process.env.STUDIO_FIXTURES_EMPTY === '1',
@@ -295,6 +308,8 @@ async function main(): Promise<void> {
     apiBase = checkApiBase(fake.base, true)
     fakeGemini = await startFakeGemini()
     geminiBase = checkApiBase(fakeGemini.base, true)
+    fakeAnthropic = await startFakeAnthropic()
+    anthropicBase = checkApiBase(fakeAnthropic.base, true)
     // A custom endpoint to show (Phase 10a): the fake OpenAI-compatible server.
     fakeCompat = await startFakeCompat()
     setOutgoingFilter(
@@ -303,12 +318,18 @@ async function main(): Promise<void> {
   } else {
     apiBase = checkApiBase(OPENAI_BASE, false)
     geminiBase = checkApiBase(GEMINI_BASE, false, GEMINI_BASE)
+    anthropicBase = checkApiBase(ANTHROPIC_BASE, false, ANTHROPIC_BASE)
   }
   // Result downloads: only URLs a provider returned for your job (loopback ones only for the fakes).
   const grants = new DownloadGrants(!!layout)
   // The ffmpeg download: only while an install you agreed to runs (never in fixtures mode).
   const toolDownloads = new ToolDownloads()
-  policy = { bases: [apiBase, geminiBase], grants, ...(layout ? {} : { tools: toolDownloads }) }
+  policy = {
+    bases: [apiBase, geminiBase],
+    anthropic: anthropicBase,
+    grants,
+    ...(layout ? {} : { tools: toolDownloads })
+  }
 
   // An import you confirmed last time (Settings → Data): finished now, before
   // anything in the data folder is opened. The earlier data is kept beside it.
@@ -379,8 +400,10 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     await secrets.set('api', FIXTURES_KEY)
   if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('admin'))
     await secrets.set('admin', FIXTURES_ADMIN_KEY)
-  if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1' && !secrets.has('api', GEMINI_ID))
-    await secrets.add(GEMINI_ID, 'Personal', FAKE_GEMINI_KEY)
+  if (layout && process.env.STUDIO_FIXTURES_EMPTY !== '1') {
+    await seedFixtureKey(secrets, GEMINI_ID, 'Personal', FAKE_GEMINI_KEY)
+    await seedFixtureKey(secrets, ANTHROPIC_ID, 'Image Studio', FAKE_ANTHROPIC_KEY)
+  }
 
   const clientOpts = {
     base: apiBase,
@@ -425,6 +448,26 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     hasKey: () => secrets.has('api', GEMINI_ID),
     added: () => settings.value.models.added
   })
+  // Anthropic (1.13.0): its key in use, its models list, the Messages API.
+  const anthropicClient = new AnthropicClient({
+    base: anthropicBase,
+    fetcher: createFetcher(),
+    streamFetcher: createStreamFetcher(),
+    getKey: () => secrets.get('api', ANTHROPIC_ID),
+    userAgent: `ImageStudio/${app.getVersion()}`
+  })
+  const anthropicModels = new AnthropicModels(
+    join(dataDir, 'anthropic-models-cache.json'),
+    [dataDir],
+    () => anthropicClient
+  )
+  await anthropicModels.load()
+  const anthropic = new AnthropicProvider({
+    client: () => anthropicClient,
+    models: anthropicModels,
+    hasKey: () => secrets.has('api', ANTHROPIC_ID),
+    added: () => settings.value.models.added
+  })
   // Your custom OpenAI-compatible endpoints (Phase 10a): one provider each,
   // added as you add them; the allow-list reads their bases on each request.
   const endpoints = new EndpointStore(join(dataDir, 'endpoints.json'), [dataDir], !!layout)
@@ -458,7 +501,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   // endpoint), or for a removed one, is dropped: you enter it again.
   const bindKeys = (): Promise<void> => bindEndpointKeys(endpoints, secrets)
   await bindKeys()
-  const providers: Provider[] = [openai, gemini, ...endpoints.all().map((e) => compatOf(e.id))]
+  const providers: Provider[] = [
+    openai,
+    gemini,
+    anthropic,
+    ...endpoints.all().map((e) => compatOf(e.id))
+  ]
   if (FAKE_PROVIDERS) {
     // A separate chunk: the packaged app doesn't contain it (electron-builder.yml).
     const fc = await import('@tools/fake-provider-b/index')
@@ -467,6 +515,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     providers.push(new fc.FakecoProvider({ base: server.base, key: fc.FAKECO_KEY }))
     policy = {
       bases: [apiBase, geminiBase, checkApiBase(server.base, true)],
+      anthropic: anthropicBase,
       grants,
       ...(layout ? {} : { tools: toolDownloads })
     }
@@ -1028,7 +1077,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     ...p,
     pushEndpoints: () => phone.registry.pushEndpoints()
   })
-  policy = withPush(policy ?? { bases: [apiBase, geminiBase], grants })
+  policy = withPush(policy ?? { bases: [apiBase, geminiBase], anthropic: anthropicBase, grants })
   registerBatchIpc({
     store: batchStore,
     service: batch,
@@ -1171,6 +1220,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   // The models list (free) refreshes in the background when a key is saved.
   if (secrets.has('api')) void models.refresh()
   if (secrets.has('api', GEMINI_ID)) void geminiModels.refresh()
+  if (secrets.has('api', ANTHROPIC_ID)) void anthropicModels.refresh()
   // A provider's key in use changed (added, switched, removed): its models
   // list is for the old key, so it's dropped and read again with the new one.
   secrets.onChange((provider) => {
@@ -1178,6 +1228,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       models.clear()
       if (secrets.has('api')) void models.refresh()
     } else if (provider === gemini.info.id) gemini.keyChanged()
+    else if (provider === anthropic.info.id) anthropic.keyChanged()
     else compat.get(provider)?.changed()
   })
   // Paid jobs that were under way when the app closed carry on; images waiting
@@ -1254,6 +1305,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         await fake?.close().catch(() => undefined)
         await fakeco?.close().catch(() => undefined)
         await fakeGemini?.close().catch(() => undefined)
+        await fakeAnthropic?.close().catch(() => undefined)
         await fakeCompat?.close().catch(() => undefined)
       },
       closeWrites,
