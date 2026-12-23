@@ -969,6 +969,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     roots: [dataDir],
     fileOf: (id) => images.fileOf(id),
     ffmpeg: () => ffmpeg.exe(),
+    svg: svgRender,
     removeLocation: () => settings.value.edits.removeLocation,
     exportMeta: () => settings.value.library.export,
     pickFolder: async (defaultPath) => {

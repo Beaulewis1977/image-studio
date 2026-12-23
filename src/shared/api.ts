@@ -819,7 +819,8 @@ export interface PrintItem {
   to: { width: number; height: number }
   ppi: number
   print?: string
-  how?: 'exact' | 'trim' | 'resize'
+  /** draw: an SVG, drawn at the print's own pixels (1.14.0). */
+  how?: 'exact' | 'trim' | 'resize' | 'draw'
   factor?: number
   cut?: { x: number; y: number }
   crop?: boolean
