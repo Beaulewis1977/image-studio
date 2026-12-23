@@ -455,7 +455,8 @@ export interface ChatOps {
   carried?(req: ChatRequest): { tokens: number; from: number } | undefined
   /**
    * Why this provider wouldn't take a picture a tool is about to return into
-   * this reply (its own limits; 1.13.0), or null. Asked before a file card is
+   * this reply (its own limits; 1.13.0), as its card says it, or null. `req`:
+   * with what the step's tools returned so far. Asked before a file card is
    * offered, so what the card says was sent really goes. Absent: it takes any
    * the app sends.
    */

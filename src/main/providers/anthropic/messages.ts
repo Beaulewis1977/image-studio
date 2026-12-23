@@ -10,7 +10,6 @@
 // checks every argument itself, as for Gemini and custom endpoints.
 
 import { createHash } from 'node:crypto'
-import { AI_LIMITS } from '@shared/file-tools'
 import type { UsageLine } from '@shared/providers/types'
 import { inspectImage } from '../../edits/inspect'
 import { parseSse } from '../../net/sse'
@@ -129,11 +128,15 @@ function pictureProblem(img: ImageFacts, many: boolean): string | null {
 
 /**
  * The same limits for a picture a tool is about to return into this reply (a
- * file card's, checked before you're asked), with room for every image one
- * reply may read from your files.
+ * file card's, checked before you're asked). Never one past 20 in the request:
+ * its stricter size would then hold for the pictures already there too, and
+ * one of those could stop the request once the card says "Sent".
  */
 export function imageProblem(req: ChatRequest, img: ImageFacts): string | null {
-  return pictureProblem(img, pixelSet(req.context).size + AI_LIMITS.replyImages > IMAGE_LIMITS.many)
+  if (pixelSet(req.context).size >= IMAGE_LIMITS.many)
+    return 'Not sent: this request to Claude has 20 images already, the most it can have with an image from your files.'
+  const why = pictureProblem(img, false)
+  return why && `Too large for this chat model: ${why}.`
 }
 
 /**

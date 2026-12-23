@@ -353,7 +353,7 @@ export function fileTools(d: FileToolsDeps): AnyTool[] {
     // The chat model's own limits (Claude's, 1.13.0): refused here, never a
     // card that says "Sent" for a picture that then doesn't go.
     const theirs = ctx.imageProblem?.({ mime, bytes: bytes.byteLength, width, height })
-    if (theirs) return no('too-large', `Too large for this chat model: ${theirs}.`)
+    if (theirs) return no('too-large', theirs)
     const kind = mime.slice('image/'.length).toUpperCase()
     const text = dataBlock(
       `the user’s file ${where} · an image (${kind}, ${width}×${height}, ${formatBytes(bytes.byteLength)}${facts.location ? ', its location data removed' : ''})`,

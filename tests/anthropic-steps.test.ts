@@ -245,14 +245,12 @@ describe('Claude’s image limits, before anything is sent', () => {
     expect(fake.calls).toHaveLength(0)
   })
 
-  it('a file card is checked at the stricter size when the reply could pass 20 pictures', () => {
-    const wide = { mime: 'image/png', bytes: 100, width: 3_001, height: 100 }
+  it('a file image never goes past 20 pictures, whatever its size (review 2, 3)', () => {
+    const small = { mime: 'image/png', bytes: 100, width: 100, height: 100 }
     const many = (n: number): ChatRequest =>
       first([asked(Array.from({ length: n }, (_, i) => big(i + 10, 100, 100)))])
-    // 4 images a reply may read from your files: 16 + 4 is still 20.
-    expect(provider.chat.imageProblem(many(16), wide)).toBeNull()
-    expect(provider.chat.imageProblem(many(17), wide)).toMatch(/3,000 pixels/)
-    expect(provider.chat.imageProblem(many(17), { ...wide, width: 3_000 })).toBeNull()
+    expect(provider.chat.imageProblem(many(19), { ...small, width: 8_000 })).toBeNull()
+    expect(provider.chat.imageProblem(many(20), small)).toMatch(/20 images already/)
   })
 
   it('more than 20 pictures: 3,000 pixels a side at most', async () => {

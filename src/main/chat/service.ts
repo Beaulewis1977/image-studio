@@ -4174,8 +4174,11 @@ export class ChatService {
       const skillStep = outcome.toolCalls.some((c) => FILE_TOOLS.includes(c.name))
         ? ('file' as const)
         : outcome.toolCalls.some((c) => c.name === LOAD_SKILL)
+      // Asked with what this step's tools returned so far: it goes with it.
       const asked = req
-      live.imageProblem = (img) => provider.chat?.imageProblem?.(asked, img) ?? null
+      live.imageProblem = (img) =>
+        provider.chat?.imageProblem?.({ ...asked, context: [...asked.context, ...results] }, img) ??
+        null
       for (const call of outcome.toolCalls) {
         const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user, skillStep)
         toolCost = addCosts(toolCost, r.cost)

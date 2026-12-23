@@ -12,6 +12,7 @@ import { link, mkdir, readdir, readFile, realpath, symlink, writeFile } from 'no
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message, ReplyTool } from '../src/shared/chat'
+import type { MessageAttachment } from '../src/shared/edits'
 import {
   dataBlock,
   FILE_CANCEL_TELL,
@@ -1818,6 +1819,46 @@ describe('Claude (1.13.0)', () => {
     const other = await cardIn(e, o.id, 'read_file', 'waiting')
     await e.h.chat.confirm(o.id, other.a.id, other.t.key, false)
     await e.h.idle(o.id)
+  })
+
+  it('a file image that would be the 21st is refused, so a wide one there still goes (review 2, 3)', async () => {
+    const e = await setup('claude-20', { claude: true })
+    const { pngChunk } = await import('../src/main/edits/png')
+    const base = photo(16, 12, { seed: 99 })
+    const ihdr = Buffer.from(base.subarray(16, 29))
+    ihdr.writeUInt32BE(4_000, 0)
+    const wide = Buffer.concat([base.subarray(0, 8), pngChunk('IHDR', ihdr), base.subarray(33)])
+    const files = [wide, ...Array.from({ length: 18 }, (_, i) => photo(8, 8, { seed: i + 2 }))]
+    const attachments: MessageAttachment[] = []
+    for (const [i, f] of files.entries())
+      attachments.push({
+        assetId: (await e.h.uploads.add(f, `a${i}.png`)).asset.id,
+        role: 'reference'
+      })
+    for (const p of ['one.png', 'two.png'])
+      await writeFile(join(e.art, p), photo(8, 8, { seed: p.length + p.charCodeAt(0) }))
+    const reads = ['one.png', 'two.png'].map(
+      (p) => `fcall@0 read_file ${JSON.stringify({ folder: 'Art', path: p, from: null })}`
+    )
+    const s = e.h.chat.createSession()
+    await e.h.chat.send(
+      s.id,
+      e.h.draft(['Look', ...reads].join('\n'), { chatModel: CLAUDE, mode: 'general', attachments })
+    )
+    // 19 attached: the first read is the 20th picture, the second would be the 21st.
+    const { a, t } = await cardIn(e, s.id, 'read_file', 'waiting')
+    await e.h.ok(s.id, a.id, t.key)
+    const end = reply(await e.h.idle(s.id))
+    expect(end.status).toBe('done')
+    expect(cards(end).map((c) => [c.status, !!c.file?.sent])).toEqual([
+      ['done', true],
+      ['refused', false]
+    ])
+    expect(cards(end)[1].note).toMatch(/20 images already/)
+    expect(asked(e)).toHaveLength(2)
+    expect((JSON.stringify(asked(e)[1]).match(/"type":"image"/g) ?? []).length).toBe(20)
+    const results = (asked(e)[1].messages as { content: Json[] }[]).at(-1)!.content
+    expect((results[1].content as Json[])[0].text).toBe('Not available.')
   })
 
   it('Cancel: nothing from it is sent, the file tools go, and so does the thinking (no 400)', async () => {
