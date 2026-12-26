@@ -38,8 +38,8 @@ dependencies.
 - The estimate, the spending gate and the daily cap count a drawing's worst
   case: 32,000 output tokens (thinking included), also sent as the request's
   limit, so it can't use more. Most drawings use far less.
-- The reply ends once the drawing is saved. One that couldn't be drawn is
-  tried once more, through the whole gate, and never again in that reply.
+- One request per drawing: the reply ends with it. One that couldn't be made
+  says why on its card, and is never tried again by itself.
 
 ### Changed
 

@@ -125,41 +125,28 @@ describe.each([
     await start('draw-refused')
     const s = h.chat.createSession()
     const big = BEACH.replace('</svg>', `<desc>${'é'.repeat(DRAW_MAX_SVG_BYTES / 2)}</desc></svg>`)
-    await h.chat.send(
-      s.id,
-      drawing(
-        [
-          call(0, 'draw_svg', { name: 'a', svg: FREEZE_SVG }),
-          call(1, 'draw_svg', { name: 'b', svg: big })
-        ].join('\n'),
-        { chatModel }
-      )
-    )
-    const a = reply(await h.idle(s.id))
-    expect(toolsOf(a).map((t) => [t.status, t.note])).toEqual([
-      ['failed', expect.stringMatching(/too complex to show: it draws more than 50,000 shapes/)],
-      ['failed', expect.stringMatching(/over 100 KB/)]
-    ])
-    // The chat model was told why, to try again.
-    expect(JSON.stringify(posts()[1])).toMatch(/too complex to show/)
+    for (const [svg, why] of [
+      [FREEZE_SVG, /too complex to show: it draws more than 50,000 shapes/],
+      [big, /over 100 KB/]
+    ] as const) {
+      await h.chat.send(s.id, drawing(call(0, 'draw_svg', { name: 'a', svg }), { chatModel }))
+      const a = reply(await h.idle(s.id))
+      expect(toolsOf(a).map((t) => [t.status, t.note])).toEqual([
+        ['failed', expect.stringMatching(why)]
+      ])
+    }
+    // One request each: never another for a refused drawing.
+    expect(posts()).toHaveLength(2)
     expect(saved()).toHaveLength(0)
   })
 
   it('arguments that aren’t the tool’s are refused, never run', async () => {
     await start('draw-args')
     const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      drawing(
-        [
-          call(0, 'draw_svg', { name: 5, svg: ['<svg/>'] }),
-          call(1, 'draw_svg', { svg: '<html><svg/></html>' })
-        ].join('\n'),
-        { chatModel }
-      )
-    )
-    const a = reply(await h.idle(s.id))
-    expect(toolsOf(a).map((t) => t.status)).toEqual(['failed', 'failed'])
+    for (const args of [{ name: 5, svg: ['<svg/>'] }, { svg: '<html><svg/></html>' }]) {
+      await h.chat.send(s.id, drawing(call(0, 'draw_svg', args), { chatModel }))
+      expect(toolsOf(reply(await h.idle(s.id))).map((t) => t.status)).toEqual(['failed'])
+    }
     expect(saved()).toHaveLength(0)
   })
 })
@@ -213,6 +200,27 @@ describe('the drawing tools', () => {
     expect(eager(posts()[1]).filter(([, e]) => e !== undefined)).toEqual([])
   })
 
+  /** As if the app closed while its request was still open at OpenAI (`kept`: what else was written down). */
+  const reopen = async (sid: string, a: Message, kept: JobRecord[]): Promise<JobRecord> => {
+    const chat = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!
+    await h.chat.flush()
+    await h.restart()
+    await writeFile(
+      join(h.dataDir, 'db', 'jobs.ndjson'),
+      [{ ...chat, state: 'running', settle: undefined } as JobRecord, ...kept]
+        .map((j) => JSON.stringify({ t: 'job', j }))
+        .join('\n') + '\n'
+    )
+    const user = (await h.messages(sid)).find((m) => m.id === a.replyTo)!
+    const onDisk = { ...a, status: 'streaming', costJobs: undefined, cost: undefined }
+    await writeFile(
+      messagesPath(h.dataDir, sid),
+      [user, onDisk].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
+    )
+    await h.restart()
+    return chat
+  }
+
   it('a drawing request picked up after a restart isn’t saved (or asked for) again', async () => {
     await start('draw-restart')
     const s = h.chat.createSession()
@@ -222,27 +230,29 @@ describe('the drawing tools', () => {
     expect(jobs.map((j) => j.op)).toEqual(['chat', 'tool'])
     // As if the app closed right after the drawing was saved: its request is
     // still open (with its id at OpenAI), and the reply isn't finished.
-    await h.chat.flush()
-    await h.restart()
-    await writeFile(
-      join(h.dataDir, 'db', 'jobs.ndjson'),
-      [{ ...jobs[0], state: 'running', settle: undefined } as JobRecord, jobs[1]]
-        .map((j) => JSON.stringify({ t: 'job', j }))
-        .join('\n') + '\n'
-    )
-    const user = (await h.messages(s.id)).find((m) => m.id === a.replyTo)!
-    const onDisk = { ...a, status: 'streaming', costJobs: undefined, cost: undefined }
-    await writeFile(
-      messagesPath(h.dataDir, s.id),
-      [user, onDisk].map((m) => JSON.stringify({ t: 'put', m })).join('\n') + '\n'
-    )
-    await h.restart()
+    const chat = await reopen(s.id, a, [jobs[1]])
     const sent = posts().length
     await h.chat.recover()
-    await untilJob(h.jobs, jobs[0].id, (j) => j?.state === 'done')
+    await untilJob(h.jobs, chat.id, (j) => j?.state === 'done')
     expect(reply(await h.idle(s.id)).status).toBe('done')
     expect(saved()).toHaveLength(1)
     expect(posts()).toHaveLength(sent)
+  })
+
+  it('one whose drawing is refused after a restart ends there too: no request more', async () => {
+    await start('draw-restart-refused')
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, drawing(call(0, 'draw_svg', { name: 'a', svg: FREEZE_SVG })))
+    const a = reply(await h.idle(s.id))
+    const chat = await reopen(s.id, { ...a, items: [] }, [])
+    const sent = posts().length
+    await h.chat.recover()
+    await untilJob(h.jobs, chat.id, (j) => j?.state === 'done')
+    const after = reply(await h.idle(s.id))
+    expect(after.status).toBe('done')
+    expect(toolsOf(after).map((t) => t.note)).toEqual([expect.stringMatching(/too complex/)])
+    expect(posts()).toHaveLength(sent)
+    expect(saved()).toHaveLength(0)
   })
 })
 

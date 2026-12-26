@@ -1,14 +1,14 @@
 // A code drawing's money (1.14.0): its worst case is what's estimated, held
 // and sent as the request's limit; nothing that makes a paid image or video is
-// offered; and the reply ends once a drawing is saved (one more try when it
-// couldn't be). The drawing tool is a stand-in here; fake servers only.
+// offered; and the reply ends with its drawing call, saved or refused: one
+// request, never another. The drawing tool is a stand-in here; fake servers
+// only.
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Draft, Message, ReplyTool } from '../src/shared/chat'
 import { DRAW_OUTPUT_TOKENS } from '../src/shared/chat'
 import type { AnyTool } from '../src/main/tools/registry'
 import { encodePng } from '../src/main/fixtures/png'
-import { LIMITS_STOPPED } from '../src/main/chat/service'
 import {
   chatHarness,
   CLAUDE_CHAT,
@@ -98,33 +98,20 @@ describe.each(PROVIDERS)('%s', (_name, chatModel) => {
     expect(h.db.assets.list()).toHaveLength(0)
   })
 
-  it('a drawing that couldn’t be made is tried once more, never again', async () => {
-    const p = await start('draw-tries')
+  it('a drawing that couldn’t be made ends the reply, with why; never another request for it', async () => {
+    const p = await start('draw-refused')
     const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      drawing([call(0, ''), call(1, ''), call(2, 'too late')].join('\n'), { chatModel })
-    )
+    await h.chat.send(s.id, drawing([call(0, ''), call(1, 'again')].join('\n'), { chatModel }))
     const a = reply(await h.idle(s.id))
     expect(a.status).toBe('done')
-    expect(posts()).toHaveLength(2)
-    expect(posts().map(limitOf)).toEqual([DRAW_OUTPUT_TOKENS, DRAW_OUTPUT_TOKENS])
-    expect(toolsOf(a).map((t) => t.status)).toEqual(['failed', 'failed'])
+    expect(posts()).toHaveLength(1)
+    expect(toolsOf(a)).toEqual([
+      expect.objectContaining({ status: 'failed', note: expect.stringMatching(/\w/) })
+    ])
     expect(p.runs).toEqual([])
-    // The chat goes on after it (each call was answered).
+    // The chat goes on after it (the call was answered).
     await h.chat.send(s.id, h.draft('Thanks', { chatModel, mode: 'general' }))
     expect(reply(await h.idle(s.id)).status).toBe('done')
-  })
-
-  it('the second try counts: it works, and the reply ends', async () => {
-    const p = await start('draw-second')
-    const s = h.chat.createSession()
-    await h.chat.send(
-      s.id,
-      drawing([call(0, ''), call(1, 'cat'), call(2, 'no')].join('\n'), { chatModel })
-    )
-    expect(reply(await h.idle(s.id)).status).toBe('done')
-    expect(p.runs).toEqual(['cat'])
     expect(posts()).toHaveLength(2)
   })
 })
@@ -149,22 +136,6 @@ describe('the gate', () => {
     await h.chat.send(s.id, d)
     await h.idle(s.id)
     expect(posts()).toHaveLength(0)
-  })
-
-  it('a second try passes the whole gate: a limit changed meanwhile, and nothing more is sent', async () => {
-    await start('draw-limits')
-    const s = h.chat.createSession()
-    const hold = h.holdKey('openai')
-    await h.chat.send(s.id, drawing([call(0, ''), call(1, 'cat')].join('\n')))
-    await hold.reached
-    const again = h.holdKey('openai')
-    hold.release()
-    await again.reached
-    h.settings.spending = { ...h.settings.spending, askAboveUsd: 50 }
-    again.release()
-    const a = reply(await h.idle(s.id))
-    expect(posts()).toHaveLength(1)
-    expect(a.notices).toEqual([LIMITS_STOPPED])
   })
 })
 

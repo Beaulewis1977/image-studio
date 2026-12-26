@@ -373,7 +373,7 @@ const STEP_END_NOTICE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits: LIMITS_STOPPED,
   charged: CHARGED_STOPPED,
   files: FILES_CHANGED,
-  // The drawing is there: nothing to say.
+  // The drawing is there, or its card says why not: nothing to add.
   drawn: ''
 }
 
@@ -3859,8 +3859,6 @@ export class ChatService {
       }))
     // It writes an SVG ("Animate SVG", a code drawing): the most one request may use.
     const most = this.svgTokens(send, !!user.animate)
-    /** Steps of a code drawing that called a drawing tool (the first, and one more try). */
-    let drew = 0
     const usage: UsageLine[] = []
     // The image tool's lines of steps whose own usage was missing: for the images' cost only.
     const imageUsage: UsageLine[] = []
@@ -4294,16 +4292,10 @@ export class ChatService {
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
         if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
       }
-      // A code drawing (1.14.0) ends once it's saved: no request more just to
-      // say so. One that couldn't be drawn may be tried once more (through the
-      // whole gate, like any step).
-      if (turn.draw) {
-        const mine = new Set(outcome.toolCalls.map((c) => c.id))
-        const saved = (rt.log.get(asstId)?.items ?? []).some(
-          (i) => i.type === 'tool' && mine.has(i.key) && i.status === 'done'
-        )
-        if (saved || ++drew >= DRAW_TRIES) live.endsAfterStep ??= 'drawn'
-      }
+      // A code drawing (1.14.0) is one request: the reply ends with its call,
+      // saved or refused (its card says why). Never another request for it, so
+      // a restart has no count of tries to lose (round 1 of the review).
+      if (turn.draw) live.endsAfterStep ??= 'drawn'
       req = {
         ...req,
         // A tool you declined (Skip) isn't offered again in this reply.
@@ -6141,9 +6133,6 @@ const ANIMATE_SOURCE_MAX = 100 * 1024
 
 /** What Create says for a code drawing (1.14.0). */
 const CODE_DRAWING = 'Code drawing (SVG)'
-
-/** Steps of a code drawing that may call a drawing tool: the first, and one more try. */
-const DRAW_TRIES = 2
 
 /** A code drawing cut at its limit. */
 const DRAW_CUT = `The drawing got too long (the app allows ${DRAW_OUTPUT_TOKENS.toLocaleString('en-US')} tokens for one, the model’s thinking included), so it wasn’t made. Ask for a simpler one, or lower the reasoning.`
