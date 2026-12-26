@@ -4318,6 +4318,8 @@ export class ChatService {
         if (call.name === LOAD_SKILL && r.item.role === 'tool')
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
         if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
+        // One drawing per message: any call after the first is refused.
+        if (turn.draw && offered.has(call.name)) live.endsAfterStep ??= 'drawn'
       }
       // A code drawing (1.14.0) is one request: the reply ends with its call,
       // saved or refused (its card says why). Never another request for it, so

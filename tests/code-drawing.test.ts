@@ -141,6 +141,32 @@ describe.each([
     expect(saved()).toHaveLength(0)
   })
 
+  it('only the first drawing call of an answer runs, saved or refused; the others save nothing', async () => {
+    await start('draw-several')
+    const s = h.chat.createSession()
+    const ask = async (...svgs: string[]) => {
+      const calls = svgs.map((svg, i) => call(0, 'draw_svg', { name: `n${i}`, svg }))
+      await h.chat.send(s.id, drawing(calls.join('\n'), { chatModel }))
+      const a = reply(await h.idle(s.id))
+      expect(a.status).toBe('done')
+      return toolsOf(a).map((t) => [t.status, t.note])
+    }
+    const refused = ['refused', expect.stringMatching(/one drawing per message/)]
+    expect(await ask(BEACH, BEACH.replace('r="30"', 'r="31"'), BEACH)).toEqual([
+      ['done', undefined],
+      refused,
+      refused
+    ])
+    expect(saved().map((a) => a.name)).toEqual(['n0'])
+    // The first can't be made: the second isn't its second try.
+    expect(await ask(FREEZE_SVG, BEACH)).toEqual([
+      ['failed', expect.stringMatching(/too complex/)],
+      refused
+    ])
+    expect(saved()).toHaveLength(1)
+    expect(posts()).toHaveLength(2)
+  })
+
   it('arguments that aren’t the tool’s are refused, never run', async () => {
     await start('draw-args')
     const s = h.chat.createSession()
