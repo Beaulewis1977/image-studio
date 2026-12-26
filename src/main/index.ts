@@ -82,7 +82,6 @@ import type { ImageBatchOps, Provider } from './providers/types'
 import {
   handleAssetProtocol,
   handleBatchProtocol,
-  isSvg,
   registerAssetScheme
 } from './services/asset-protocol'
 import { Database } from './services/db'
@@ -143,7 +142,8 @@ import { drawTools } from './tools/draw-tools'
 import { mediaTools } from './tools/media-tools'
 import { fileTools } from './tools/file-tools'
 import { FilePreviews } from './files/ai-previews'
-import { forDownload } from './media/svg-safe'
+import { forDownload, isSvg } from './media/svg-safe'
+import { svgToPng } from './media/svg-png'
 import { SvgShow } from './media/svg-show'
 
 // Windows looks for a program in the current folder before PATH; this
@@ -592,6 +592,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     appVersion: app.getVersion(),
     // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
     describeVideo: (id) => convert.describeVideo(id),
+    // The window gets an SVG's pixels only as a PNG the hidden window drew (1.14.0).
+    svgPixels: (id, bytes) => svgShow.pixels(id, bytes),
     // Keep outside the mask (Phase 14c): a kept version in the Trash isn't made again.
     trashedAssets: () =>
       trash
@@ -655,6 +657,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   const svgTest = new SvgRenderWindow(join(__dirname, '../preload'), 'svg-test')
   const svgShow = new SvgShow({
     testDraw: (...a) => svgTest.testDraw(...a),
+    draw: (svg, width, height) => svgToPng(svgTest, dataDir, svg, width, height),
     asset: (id) => db.assets.get(id),
     record: (id, found) => {
       const a = db.assets.get(id)

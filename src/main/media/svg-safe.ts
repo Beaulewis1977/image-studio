@@ -477,6 +477,11 @@ export function safeSvgBytes(bytes: Uint8Array): { bytes: Uint8Array; removed: s
   }
 }
 
+/** An SVG file (its type, or its name when an older record has no type). */
+export function isSvg(f: { path: string; mime: string }): boolean {
+  return f.mime === 'image/svg+xml' || /\.svg$/i.test(f.path)
+}
+
 export function isSvgMime(mime: string | undefined): boolean {
   return !!mime && /^image\/svg\+xml\b/i.test(mime)
 }

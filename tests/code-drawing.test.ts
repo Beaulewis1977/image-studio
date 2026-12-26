@@ -44,6 +44,7 @@ const imagesOf = (m: Message): ReplyImage[] =>
 const start = async (name: string): Promise<void> => {
   const show = new SvgShow({
     testDraw: () => testDraw(),
+    draw: async () => new Uint8Array([1]),
     asset: (id) => h.db.assets.get(id),
     record: () => undefined
   })

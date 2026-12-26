@@ -16,6 +16,7 @@ import { Readable } from 'node:stream'
 import { protocol } from 'electron'
 import { ASSET_SCHEME, BATCH_SCHEME } from '../core/net-guard'
 import { videoSpan } from '../core/byte-range'
+import { isSvg } from '../media/svg-safe'
 
 /** Before the app is ready: the scheme is standard and secure (so <img> can load it). */
 export function registerAssetScheme(): void {
@@ -59,11 +60,6 @@ export function handleBatchProtocol(
       }
     })
   })
-}
-
-/** An SVG file (its type, or its name when an older record has no type). */
-export function isSvg(f: { path: string; mime: string }): boolean {
-  return f.mime === 'image/svg+xml' || /\.svg$/i.test(f.path)
 }
 
 export function handleAssetProtocol(

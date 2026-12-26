@@ -13,7 +13,7 @@ import type { Asset } from '@shared/entities'
 import { log } from '../core/logger'
 import { svgProblem } from './svg-limits'
 import { sanitizeSvg, svgAnimation, svgMoves, svgSize } from './svg-safe'
-import type { TestDraw } from './svg-tiles'
+import { MAX_SVG_PIXELS, type TestDraw } from './svg-tiles'
 
 /** Raised when the limits or the test change: every SVG is then tried again. */
 export const SVG_CHECK = 1
@@ -30,6 +30,8 @@ export interface SvgShowDeps {
     timesMs: number[],
     limitMs: number
   ): Promise<TestDraw>
+  /** The hidden window's picture of a cleaned SVG that passed, at this size (a PNG). */
+  draw(svg: string, width: number, height: number): Promise<Uint8Array>
   asset(id: string): Asset | undefined
   /** Keep what the test found on the image's record (and, for an older one, that it moves). */
   record(id: string, found: Pick<Asset, 'svgDrawn' | 'animated' | 'durationMs'>): void
@@ -84,15 +86,40 @@ export class SvgShow {
     const safe = sanitizeSvg(bytes)
     // Not an SVG at all: an empty picture, as a browser would show.
     if (!safe) return EMPTY
-    const sha256 = hashOf(safe.svg)
+    return (await this.passes(id, safe.svg)) ? withSize(safe.svg, px) : TOO_COMPLEX_SVG
+  }
+
+  /** May this saved SVG (cleaned) be drawn? What its record says, else it's tried now (and recorded). */
+  private async passes(id: string, svg: string): Promise<boolean> {
+    const sha256 = hashOf(svg)
     const had = this.d.asset(id)?.svgDrawn
-    if (had?.check === SVG_CHECK && had.sha256 === sha256)
-      return had.ok ? withSize(safe.svg, px) : TOO_COMPLEX_SVG
-    const v = await this.check(safe.svg)
+    if (had?.check === SVG_CHECK && had.sha256 === sha256) return had.ok
+    const v = await this.check(svg)
     const ok = v.state === 'ok'
     if (!ok) log.info(`An SVG isn't drawn live: ${v.why}`)
-    this.d.record(id, { svgDrawn: { check: SVG_CHECK, sha256, ok }, ...svgMoves(safe.svg) })
-    return ok ? withSize(safe.svg, px) : TOO_COMPLEX_SVG
+    this.d.record(id, { svgDrawn: { check: SVG_CHECK, sha256, ok }, ...svgMoves(svg) })
+    return ok
+  }
+
+  /**
+   * A saved SVG's pixels for the window, which never gets the SVG itself to
+   * decode (a PNG copy to attach, the mask editor): the same checks, then a
+   * PNG of its first frame at its own size, drawn in the hidden window.
+   * Throws why when it can't be.
+   */
+  async pixels(id: string, bytes: Uint8Array): Promise<Uint8Array> {
+    const safe = sanitizeSvg(bytes)
+    if (!safe) throw new Error('That isn’t an SVG the app can read.')
+    if (!(await this.passes(id, safe.svg)))
+      throw new Error('This SVG is too complex to draw, so it can’t be attached or painted on.')
+    const a = this.d.asset(id)
+    const { width, height } =
+      a?.width && a.height
+        ? { width: a.width, height: a.height }
+        : (svgSize(safe.svg) ?? { width: TEST_DRAW_PX, height: TEST_DRAW_PX })
+    if (width * height > MAX_SVG_PIXELS)
+      throw new Error(`This SVG is too large to draw (${width}×${height}).`)
+    return this.d.draw(safe.svg, width, height)
   }
 
   /**

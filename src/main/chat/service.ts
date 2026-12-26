@@ -182,7 +182,7 @@ import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
 import { currentDrawing, drawGuidance } from '../tools/draw-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
-import { sanitizeSvg } from '../media/svg-safe'
+import { isSvg, sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
 import { ToolRegistry, type AnyTool } from '../tools/registry'
 import { LOAD_SKILL, skillTools } from '../tools/skill-tools'
@@ -239,6 +239,8 @@ export interface ChatServiceDeps {
    * poster, with the app's ffmpeg when there is one (the conversion service).
    */
   describeVideo?: (assetId: string) => Promise<void>
+  /** A saved SVG's pixels as a PNG, checked and drawn by the hidden window (1.14.0; SvgShow.pixels). */
+  svgPixels?: (assetId: string, bytes: Uint8Array) => Promise<Uint8Array>
   dataDir: string
   roots: () => readonly string[]
   db: Database
@@ -658,9 +660,18 @@ export class ChatService {
       : undefined
   }
 
-  /** An image's bytes (the mask editor, copies made in the window). */
+  /**
+   * An image's bytes for the window (the mask editor, copies it makes): never
+   * an SVG, which could freeze it (1.14.0): a PNG the hidden window drew goes
+   * in its place, or it's refused.
+   */
   async imageBytes(assetId: string): Promise<Uint8Array | null> {
-    return (await this.d.images.bytesOf(assetId))?.bytes ?? null
+    const b = await this.d.images.bytesOf(assetId)
+    if (!b) return null
+    const path = this.d.db.assets.get(assetId)?.path ?? ''
+    if (!isSvg({ path, mime: b.mime })) return b.bytes
+    if (!this.d.svgPixels) throw new Error('This SVG can’t be drawn here.')
+    return this.d.svgPixels(assetId, b.bytes)
   }
 
   /** You opened the session: "finished" and "failed" marks go. */

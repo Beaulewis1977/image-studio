@@ -45,6 +45,7 @@ import type { FfmpegExe } from '../media/ffmpeg-run'
 import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
 import { CONVERT_TMP } from '../media/convert'
+import { svgToPng } from '../media/svg-png'
 import { isSvgMime, sanitizeSvg, svgBox } from '../media/svg-safe'
 import type { SvgFrameRenderer } from '../media/svg-tiles'
 import type { Database } from '../services/db'
@@ -383,22 +384,13 @@ export class PrintSaveService {
     const now = s && drawPlan(s.box, it.to)
     if (!s || now?.cut?.x !== it.cut?.x || now?.cut?.y !== it.cut?.y)
       throw new Error('Its file changed: try again.')
-    const dir = join(this.d.dataDir, CONVERT_TMP, randomUUID())
-    await mkdir(dir, { recursive: true })
-    try {
-      const [png] = await this.d.svg!.frames(
-        s.svg,
-        it.to.width + it.cut!.x,
-        it.to.height + it.cut!.y,
-        [0],
-        dir,
-        new AbortController().signal
-      )
-      return new Uint8Array(await readFile(png))
-    } finally {
-      // Only the app's own temp folder for this job.
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
-    }
+    return svgToPng(
+      this.d.svg!,
+      this.d.dataDir,
+      s.svg,
+      it.to.width + it.cut!.x,
+      it.to.height + it.cut!.y
+    )
   }
 
   /** Scale evenly with ffmpeg (fixed arguments) into a PNG, in the app's own temp folder. */

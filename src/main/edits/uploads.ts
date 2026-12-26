@@ -341,8 +341,7 @@ export class UploadStore {
     if (a.source === 'mask' || a.source === 'markup')
       throw new UploadError(`A ${a.source} can’t be copied as an image.`)
     const facts = this.check(bytes)
-    // An SVG that isn't drawn live (1.14.0): what the window copied is the
-    // "Too complex to preview" notice, never the image.
+    // An SVG that isn't drawn live (1.14.0): the window has no pixels of it.
     if (a.svgDrawn?.ok === false)
       throw new UploadError('This SVG is too complex to draw, so it can’t be attached.')
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(facts.mime))

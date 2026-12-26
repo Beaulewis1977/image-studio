@@ -237,7 +237,9 @@ export function copyWords(p: InputPlan): string {
 export async function makeCopy(item: TrayItem, p: InputPlan, shrink = 1): Promise<TrayItem> {
   const from = item.sendAssetId ?? item.assetId
   const bytes = await api.imageBytes(from)
-  const bmp = await decode(bytes, p.send.mime || 'image/png')
+  // An SVG comes as the PNG the app's hidden window drew of it, never as itself (1.14.0).
+  const mime = p.send.mime === 'image/svg+xml' ? 'image/png' : p.send.mime || 'image/png'
+  const bmp = await decode(bytes, mime)
   const smaller = p.needs.find((n) => n.change === 'smaller')
   const png =
     p.needs.some((n) => n.change === 'png') ||

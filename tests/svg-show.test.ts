@@ -28,15 +28,21 @@ import { SVG_CHECK, SvgShow, TOO_COMPLEX_SVG, testSize } from '../src/main/media
 
 let h: ChatHarness
 let answer: () => Promise<TestDraw>
+let drew: { svg: string; width: number; height: number }[]
 let tried: { svg: string; width: number; height: number; times: number[]; limit: number }[]
 let show: SvgShow
 beforeEach(() => {
   tried = []
+  drew = []
   answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
   show = new SvgShow({
     testDraw: (svg, width, height, times, limit) => {
       tried.push({ svg, width, height, times, limit })
       return answer()
+    },
+    draw: async (svg, width, height) => {
+      drew.push({ svg, width, height })
+      return encodePng(width, height, () => [9, 9, 9, 255])
     },
     asset: (id) => h.db.assets.get(id),
     record: (id, found) => void h.db.assets.put({ ...h.db.assets.get(id)!, ...found })
@@ -145,6 +151,50 @@ describe('any saved SVG', () => {
     await serve(`studio-asset://${a.id}`)
     const png = encodePng(200, 100, () => [9, 9, 9, 255])
     await expect(h.uploads.addCopy(a.id, png, ['png'])).rejects.toThrow(/too complex to draw/)
+  })
+
+  it('the window never gets an SVG to decode: a PNG the hidden window drew, or nothing', async () => {
+    h = await chatHarness('svg-show-pixels', {}, { svgPixels: (id, b) => show.pixels(id, b) })
+    const a = await saveSvg(CIRCLE)
+    // Checked first, though it was never shown; then drawn at its own size.
+    const png = (await h.chat.imageBytes(a.id))!
+    expect(tried).toHaveLength(1)
+    expect(drew).toEqual([{ svg: CIRCLE, width: 200, height: 100 }])
+    expect([...png.slice(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47])
+    // It's the copy that's attached.
+    expect((await h.uploads.addCopy(a.id, png, ['png'])).asset).toMatchObject({
+      format: 'png',
+      width: 200,
+      height: 100
+    })
+    // Any other image goes as it is.
+    const photo = encodePng(8, 8, () => [1, 2, 3, 255])
+    const p = await h.images.save({
+      bytes: photo,
+      mime: 'image/png',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'p'
+    })
+    expect([...(await h.chat.imageBytes(p.id))!]).toEqual([...photo])
+    // Over the limits, or its test draw failed: refused, nothing drawn.
+    const heavy = await saveSvg(FREEZE_SVG)
+    await expect(h.chat.imageBytes(heavy.id)).rejects.toThrow(/too complex to draw/)
+    answer = async () => ({ state: 'heavy' })
+    const slow = await saveSvg(CIRCLE.replace('r="9"', 'r="7"'))
+    await expect(h.chat.imageBytes(slow.id)).rejects.toThrow(/too complex to draw/)
+    // Drawing it failed (the window closed, it took too long): refused.
+    answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
+    const other = await saveSvg(CIRCLE.replace('r="9"', 'r="6"'))
+    show = new SvgShow({
+      ...show['d'],
+      draw: async () => {
+        throw new Error('Drawing the SVG took too long.')
+      }
+    })
+    await expect(h.chat.imageBytes(other.id)).rejects.toThrow(/took too long/)
+    expect(drew).toHaveLength(1)
   })
 
   it('one that couldn’t be tried isn’t shown and nothing is recorded: tried again next time', async () => {
