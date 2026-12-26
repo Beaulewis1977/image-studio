@@ -15,8 +15,12 @@ import { svgProblem } from './svg-limits'
 import { sanitizeSvg, svgAnimation, svgBox, svgMoves, svgSize, withViewBox } from './svg-safe'
 import { MAX_SVG_PIXELS, type TestDraw } from './svg-tiles'
 
-/** Raised when the limits or the test change: every SVG is then tried again. */
-export const SVG_CHECK = 1
+/**
+ * Raised whenever the limits (svg-limits.ts) or the test change: what an
+ * earlier check found isn't trusted, and every SVG is checked once more.
+ * 1: the first 1.14.0 draft; 2: after its first two reviews.
+ */
+export const SVG_CHECK = 2
 /** A test draw longer than this is too heavy (its process is ended). */
 export const TEST_DRAW_MS = 10_000
 /** The test draw's longest side. */

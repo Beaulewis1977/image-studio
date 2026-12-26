@@ -2,6 +2,7 @@
 // draw finished in time. Any other is kept as it is and shows the app's own
 // "Too complex to preview" picture. The hidden window is a fake here.
 
+import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
@@ -27,6 +28,7 @@ vi.mock('electron', () => ({
 }))
 
 import { handleAssetProtocol } from '../src/main/services/asset-protocol'
+import { sanitizeSvg } from '../src/main/media/svg-safe'
 import { SVG_CHECK, SvgShow, TOO_COMPLEX_SVG, testSize } from '../src/main/media/svg-show'
 
 let h: ChatHarness
@@ -145,6 +147,21 @@ describe('any saved SVG', () => {
     answer = async () => ({ state: 'ok', png: new Uint8Array([1]) })
     expect(await (await serve(`studio-asset://${a.id}`)).text()).toContain('r="8"')
     expect(tried).toHaveLength(2)
+  })
+
+  it('an OK from before the limits changed isn’t trusted: checked once more, then remembered', async () => {
+    h = await chatHarness('svg-show-recheck')
+    const a = await saveSvg(FREEZE_SVG)
+    const sha256 = createHash('sha256')
+      .update(sanitizeSvg(await readFile(a.path))!.svg)
+      .digest('hex')
+    // As the first draft of 1.14.0 recorded it.
+    h.db.assets.put({ ...h.db.assets.get(a.id)!, svgDrawn: { check: 1, sha256, ok: true } })
+    expect(await (await serve(`studio-asset://${a.id}`)).text()).toBe(TOO_COMPLEX_SVG)
+    expect(h.db.assets.get(a.id)!.svgDrawn).toEqual({ check: SVG_CHECK, sha256, ok: false })
+    const fine = await saveSvg(CIRCLE)
+    for (let i = 0; i < 2; i++) await serve(`studio-asset://${fine.id}`)
+    expect(tried).toHaveLength(1)
   })
 
   it('one that isn’t drawn can’t be attached: the window would copy the notice', async () => {
