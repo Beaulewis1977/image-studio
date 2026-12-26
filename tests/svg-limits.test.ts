@@ -36,6 +36,14 @@ describe('what an SVG draws', () => {
     ).toBeNull()
   })
 
+  it('a diagram with 2,000 arrows passes', () => {
+    expect(
+      problem(
+        `<defs><marker id="arrow"><path d="M0 0L9 3L0 6z"/></marker></defs><g marker-end="url(#arrow)">${'<line x2="9" y2="9"/>'.repeat(2000)}</g>`
+      )
+    ).toBeNull()
+  })
+
   it('too many shapes, points, levels or animations', () => {
     expect(problem(rects(SVG_LIMITS.drawn))).toMatch(/shapes/)
     const line = `<polyline id="p" points="${'1,2 '.repeat(5000)}"/>`
@@ -70,6 +78,23 @@ describe('what an SVG draws', () => {
     ],
     ['keyframes', `<style>@keyframes z{to{fill:url(#p)}} .x{animation:z 1s}</style>${many}`],
     ['a custom property', `<g style="--c:url(#p)">${rects(300, 'style="fill:var(--c)"')}</g>`],
+    [
+      'a marker the group’s lines inherit',
+      `<g marker-end="url(#m)">${'<line x2="1" y2="1"/>'.repeat(300)}</g>`
+    ],
+    ['a marker on each line', '<line x2="1" marker-start="url(#m)"/>'.repeat(300)],
+    [
+      'a marker lines get from a class',
+      `<style>.a{marker:url(#m)}</style><g class="a">${'<line x2="1"/>'.repeat(300)}</g>`
+    ],
+    [
+      'a marker at each step of a path that only goes sideways',
+      `<path marker-mid="url(#m)" d="M0 0h${'1 '.repeat(300)}"/>`
+    ],
+    [
+      'a marker where a path closes, again and again',
+      `<path marker-mid="url(#m)" d="M0 0${'z'.repeat(300)}"/>`
+    ],
     ['markers at every point', `<polyline marker-mid="url(#m)" points="${'1,2 '.repeat(300)}"/>`],
     ['an animation’s value', `<g><set attributeName="fill" to="url(#p)"/>${many}</g>`],
     [

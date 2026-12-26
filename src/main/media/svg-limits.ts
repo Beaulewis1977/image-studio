@@ -63,6 +63,24 @@ const decode = (s: string): string =>
 
 const numbersIn = (s: string): number => s.match(/\d*\.?\d+(?:e[-+]?\d+)?/gi)?.length ?? 0
 
+/** Shapes a marker can be drawn on, at their two ends at least (a line has no `d` or `points`). */
+const SHAPE = /^(path|line|polyline|polygon|rect|circle|ellipse)$/
+
+/**
+ * The points a path has, never fewer than the places a marker is drawn at:
+ * an h, v or arc number each count one, a close (z) one, and any other
+ * command's numbers one for two.
+ */
+function pathPointsIn(d: string): number {
+  let n = 0
+  for (const m of d.matchAll(/([a-df-z])([^a-df-z]*)/gi)) {
+    const c = m[1].toLowerCase()
+    if (c === 'z') n++
+    else n += /[hva]/.test(c) ? numbersIn(m[2]) : Math.ceil(numbersIn(m[2]) / 2)
+  }
+  return n
+}
+
 /** `property: … url(#id)` in CSS declarations. */
 function cssRefs(css: string): { property: string; id: string; at: number }[] {
   const out: { property: string; id: string; at: number }[] = []
@@ -111,7 +129,7 @@ function selectorsAt(css: string, at: number): string[] | 'all' {
 
 /** Points in CSS shapes (`d: path("…")`). */
 const pathPoints = (css: string): number =>
-  [...css.matchAll(/path\([^)]*\)/gi)].reduce((n, m) => n + Math.ceil(numbersIn(m[0]) / 2), 0)
+  [...css.matchAll(/path\(\s*["']?([^)"']*)/gi)].reduce((n, m) => n + pathPointsIn(m[1]), 0)
 
 /** Too much to draw: why, in a few words for the card and the chat model. */
 class TooMuch extends Error {}
@@ -164,6 +182,7 @@ function measure(svg: string): void {
       continue
     }
     const n: Node = { name: m[2].toLowerCase(), children: [], refs: [], points: 0, classes: [] }
+    if (SHAPE.test(n.name)) n.points = 2
     const attrs = new Map<string, string>()
     for (const a of m[3].matchAll(/([\w:.-]+)="([^"]*)"/g))
       attrs.set(a[1].toLowerCase(), decode(a[2]))
@@ -172,7 +191,8 @@ function measure(svg: string): void {
       throw new TooMuch(`it has more than ${L.animations} animations`)
     const href = attrs.get('href') ?? attrs.get('xlink:href')
     for (const [k, v] of attrs) {
-      if (k === 'd' || k === 'points') n.points += Math.ceil(numbersIn(v) / 2)
+      if (k === 'd') n.points += pathPointsIn(v)
+      else if (k === 'points') n.points += Math.ceil(numbersIn(v) / 2)
       else if (k === 'style') {
         n.refs.push(...refsOf(v))
         n.points += pathPoints(v)
