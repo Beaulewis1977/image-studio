@@ -7,11 +7,18 @@
 // This counts what would really be drawn, copies included, without drawing
 // it. It counts high where it can't be exact (CSS selectors), never low.
 // Pure: no DOM. What passes still gets a test draw (svg-show.ts).
+//
+// It runs in the main process before that test draw's own time limit, so it
+// has to be quick itself (round 1 of the review): the file and its
+// stylesheet are read once, left to right; each reference stays where it's
+// written and is worked out once, as numbers, for everything that uses it
+// (nothing is copied onto each shape); and it stops at the first limit passed.
 
 export const SVG_LIMITS = {
   /**
-   * Elements drawn, groups and every copy counted. 34,000 (10,000 nested
-   * copies) took 0.3 s and 340,000 3.3 s (measured 2026-12-23).
+   * Elements drawn, groups and every copy counted (and elements in the file).
+   * 34,000 (10,000 nested copies) took 0.3 s and 340,000 3.3 s (measured
+   * 2026-12-23).
    */
   drawn: 50_000,
   /** Points and letters drawn, every copy counted (2,000,000 took under 0.5 s). */
@@ -19,22 +26,17 @@ export const SVG_LIMITS = {
   /** Levels: elements in elements, copies followed. */
   depth: 64,
   /** SMIL animation elements. */
-  animations: 500
+  animations: 500,
+  /** Characters of CSS in <style> elements. */
+  css: 256 * 1024
 }
+
+/** once: drawn once for the element; shapes: for every shape in it (fill, stroke); points: at every point (markers). */
+type Per = 'once' | 'shapes' | 'points'
 
 interface Ref {
   id: string
-  /** once: drawn once for the element; shapes: for every shape in it (fill, stroke); points: at every point (markers). */
-  per: 'once' | 'shapes' | 'points'
-}
-
-interface Node {
-  name: string
-  children: Node[]
-  refs: Ref[]
-  points: number
-  classes: string[]
-  id?: string
+  per: Per
 }
 
 interface Size {
@@ -43,100 +45,157 @@ interface Size {
   depth: number
 }
 
+/**
+ * Where references are written (an element, a style rule) or gathered (every
+ * rule for a class): its own and its parts', never copies of them. `sums`:
+ * what they add, once it's worked out.
+ */
+interface Source {
+  refs: Ref[]
+  parts: Source[]
+  sums: Partial<Record<Per, Size>>
+}
+
+interface Node extends Source {
+  name: string
+  parent: Node | null
+  children: Node[]
+  points: number
+  classes: string[]
+  id?: string
+  size?: Size
+}
+
 /** Elements that never paint by themselves (a rule for "every element" isn't about them). */
 const NOT_PAINTED =
-  /^(fe[a-z]+|filter|lineargradient|radialgradient|stop|animate\w*|set|mpath|defs|style|title|desc|metadata)$/
+  /^(fe[a-z]+|filter|lineargradient|radialgradient|stop|animate\w*|set|mpath|style|title|desc|metadata)$/
 /** Drawn only where something refers to them. */
 const ONLY_USED = /^(defs|symbol|pattern|marker|mask|clippath|filter)$/
+/** Those whose content gets its paint from where it's written, not from what uses it. */
+const DRAWN_ELSEWHERE = /^(pattern|marker|mask|clippath)$/
 const GRADIENT = /^(linear|radial)gradient$/
 const ANIMATION = /^(animate\w*|set)$/
-
-const perOf = (property: string): Ref['per'] =>
-  /^marker/.test(property) ? 'points' : /^(fill|stroke)$/.test(property) ? 'shapes' : 'once'
-
-const decode = (s: string): string =>
-  s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-
-const numbersIn = (s: string): number => s.match(/\d*\.?\d+(?:e[-+]?\d+)?/gi)?.length ?? 0
-
 /** Shapes a marker can be drawn on, at their two ends at least (a line has no `d` or `points`). */
 const SHAPE = /^(path|line|polyline|polygon|rect|circle|ellipse)$/
 
+const perOf = (property: string): Per =>
+  /^marker/.test(property) ? 'points' : /^(fill|stroke)$/.test(property) ? 'shapes' : 'once'
+
+const decode = (s: string): string =>
+  s.includes('&')
+    ? s
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+    : s
+
+/** Too much to draw: why, in a few words for the card and the chat model. */
+class TooMuch extends Error {}
+
+const L = SVG_LIMITS
+const DEEP = `it has more than ${L.depth} levels of shapes inside shapes`
+const SHAPES = `it draws more than ${L.drawn.toLocaleString('en-US')} shapes, copies included`
+const POINTS = `it draws more than ${L.points.toLocaleString('en-US')} points, copies included`
+const CSS_SIZE = `its stylesheet is over ${L.css / 1024} KB`
+const CSS_ODD = 'its stylesheet can’t be read'
+
 /**
- * The points a path has, never fewer than the places a marker is drawn at:
- * an h, v or arc number each count one, a close (z) one, and any other
- * command's numbers one for two.
+ * The points a path (or a list of points) has, never fewer than the places a
+ * marker is drawn at: an h, v or arc number each count one, a close (z) one,
+ * and any other command's numbers one for two.
  */
-function pathPointsIn(d: string): number {
+function pointsIn(d: string): number {
   let n = 0
-  for (const m of d.matchAll(/([a-df-z])([^a-df-z]*)/gi)) {
-    const c = m[1].toLowerCase()
-    if (c === 'z') n++
-    else n += /[hva]/.test(c) ? numbersIn(m[2]) : Math.ceil(numbersIn(m[2]) / 2)
+  let half = 0
+  let each = false
+  const tokens = /[a-df-z]|\d*\.?\d+(?:e[-+]?\d+)?/gi
+  for (let m = tokens.exec(d); m; m = tokens.exec(d)) {
+    const c = m[0].charCodeAt(0) | 32
+    // A letter: a command (or a word: its numbers count one for two).
+    if (c >= 97) {
+      if (c === 122) n++
+      each = c === 104 || c === 118 || c === 97
+    } else if (each) n++
+    else half++
+    if (n + half / 2 > L.points) throw new TooMuch(POINTS)
   }
+  return n + Math.ceil(half / 2)
+}
+
+/** Points of the shapes written in CSS (`path("…")`, `polygon(…)`), to the end of each declaration. */
+function cssPoints(css: string): number {
+  let n = 0
+  for (const m of css.matchAll(/\b(?:path|polygon|shape)\([^;}]*/gi)) n += pointsIn(m[0])
   return n
 }
 
-/** `property: … url(#id)` in CSS declarations. */
-function cssRefs(css: string): { property: string; id: string; at: number }[] {
-  const out: { property: string; id: string; at: number }[] = []
-  for (const m of css.matchAll(/url\(\s*["']?#([\w.:-]+)["']?\s*\)/gi)) {
-    const before = css.slice(0, m.index)
-    const from = Math.max(before.lastIndexOf(';'), before.lastIndexOf('{'), before.lastIndexOf('}'))
-    const property = before.slice(from + 1).split(':')[0]
-    out.push({ property: property.trim().toLowerCase(), id: m[1], at: m.index })
-  }
-  return out
+/** A rule (or an @ block) open where the CSS is being read. */
+interface Block {
+  prelude: string
+  /** Its references, on what its selectors are for (made with its first one). */
+  source?: Source
 }
 
 /**
- * Which elements a reference in a stylesheet is for: the last part of each
- * selector (a class, an id or an element), or 'all' when it can't be told
- * (keyframes, nested rules, functions, custom properties): never too few.
+ * CSS read once, left to right: `found` gets each declaration that refers to
+ * a part of the file, with the blocks it's in. CSS that a browser would read
+ * in another way than this does (a brace inside brackets, a comment left
+ * after cleaning) is refused, never guessed at.
  */
-function selectorsAt(css: string, at: number): string[] | 'all' {
-  const open: string[] = []
-  let text = ''
-  for (const c of css.slice(0, at)) {
-    if (c === '{') {
-      open.push(text.trim())
-      text = ''
-    } else if (c === '}') {
-      open.pop()
-      text = ''
-    } else if (c === ';') text = ''
-    else text += c
+function readCss(css: string, found: (declaration: string, open: Block[]) => void): void {
+  const open: Block[] = []
+  let from = 0
+  let brackets = 0
+  const declaration = (to: number): void => {
+    const text = css.slice(from, to)
+    if (/url\(/i.test(text)) found(text, open)
   }
-  const rules = open.filter((p) => !/^@(media|supports|layer|container)\b/i.test(p))
-  if (rules.length !== 1 || /[@(|&]/.test(rules[0])) return 'all'
+  const marks = /["'(){};[\]]|\/\*/g
+  for (let m = marks.exec(css); m; m = marks.exec(css)) {
+    const c = m[0]
+    if (c === '"' || c === "'") {
+      // A string: up to its other quote, or the end of its line.
+      const end = c === '"' ? /["\n\r\f]/g : /['\n\r\f]/g
+      end.lastIndex = marks.lastIndex
+      marks.lastIndex = end.exec(css) ? end.lastIndex : css.length
+    } else if (c === '(' || c === '[') brackets++
+    else if (c === ')' || c === ']') brackets = Math.max(0, brackets - 1)
+    else if (c === '/*' || brackets) throw new TooMuch(CSS_ODD)
+    else {
+      if (c === '{') open.push({ prelude: css.slice(from, m.index).trim() })
+      else declaration(m.index)
+      if (c === '}') open.pop()
+      if (open.length > L.depth) throw new TooMuch(CSS_ODD)
+      from = m.index + 1
+    }
+  }
+  declaration(css.length)
+}
+
+/**
+ * Which elements a rule is for: the last part of each selector (a class, an
+ * id or an element), or null when it can't be told (keyframes, nested rules,
+ * functions, attributes): every element then, never too few.
+ */
+function keysOf(open: Block[]): string[] | null {
+  const rules = open.filter((b) => !/^@(media|supports|layer|container)\b/i.test(b.prelude))
+  if (rules.length !== 1 || /[@(|&[]/.test(rules[0].prelude)) return null
   const out: string[] = []
-  for (const s of rules[0].split(',')) {
+  for (const s of rules[0].prelude.split(',')) {
     const last =
       s
         .trim()
         .split(/[\s>+~]+/)
         .at(-1) ?? ''
-    const m = /\.[\w-]+/.exec(last) ?? /#[\w-]+/.exec(last) ?? /^[a-z]+/i.exec(last)
-    if (!m) return 'all'
+    const m = /\.[^.#:]+/.exec(last) ?? /#[^.#:]+/.exec(last) ?? /^[a-z]+/i.exec(last)
+    if (!m) return null
     out.push(/^[.#]/.test(m[0]) ? m[0] : m[0].toLowerCase())
   }
   return out
 }
 
-/** Points in CSS shapes (`d: path("…")`). */
-const pathPoints = (css: string): number =>
-  [...css.matchAll(/path\(\s*["']?([^)"']*)/gi)].reduce((n, m) => n + pathPointsIn(m[1]), 0)
-
-/** Too much to draw: why, in a few words for the card and the chat model. */
-class TooMuch extends Error {}
-
-/**
- * Why a cleaned SVG (sanitizeSvg's output) is too much to draw, or null.
- */
+/** Why a cleaned SVG (sanitizeSvg's output) is too much to draw, or null. */
 export function svgProblem(svg: string): string | null {
   try {
     measure(svg)
@@ -147,148 +206,192 @@ export function svgProblem(svg: string): string | null {
   }
 }
 
-/** Counts what a cleaned SVG draws, copies included (throws TooMuch past a limit). */
+/** Counts what a cleaned SVG draws, copies included (throws TooMuch at the first limit passed). */
 function measure(svg: string): void {
-  const L = SVG_LIMITS
-  const deep = `it has more than ${L.depth} levels of shapes inside shapes`
-  const root: Node = { name: '', children: [], refs: [], points: 0, classes: [] }
+  const source = (): Source => ({ refs: [], parts: [], sums: {} })
+  const node = (name: string, parent: Node | null): Node => ({
+    ...source(),
+    name,
+    parent,
+    children: [],
+    points: SHAPE.test(name) ? 2 : 0,
+    classes: []
+  })
+  const root = node('', null)
   const all: Node[] = []
   const byId = new Map<string, Node>()
-  const stack = [root]
-  /** References an animation puts on another element (its href). */
-  const later: { target: string; refs: Ref[]; classes: string[] }[] = []
-  const everywhere: Ref[] = []
+  /** What can be on any element: a custom property, a rule that can't be told. */
+  const everywhere = source()
+  /** What an animation puts on another element (its href). */
+  const later: { targets: string[]; refs: Ref[]; classes: string[]; points: number }[] = []
+  // A mask, clip or filter "inherit"ed by hand is drawn for each shape too.
+  const inherit = /\binherit\b/i.test(svg)
+  const per = (property: string): Per => {
+    const p = perOf(property)
+    return p === 'once' && inherit ? 'shapes' : p
+  }
+  /** A declaration's references: on `to`, or on every element (a custom property can be used on any). */
+  const refsOf = (text: string, to: () => Source): void => {
+    const property = text
+      .slice(0, Math.max(0, text.indexOf(':')))
+      .trim()
+      .toLowerCase()
+    const at = property.startsWith('--') ? everywhere : to()
+    for (const m of text.matchAll(/url\(\s*["']?#([\w.:-]+)/gi))
+      at.refs.push({ id: m[1], per: per(property) })
+  }
+
   let css = ''
   let animations = 0
-  const refsOf = (text: string): Ref[] => {
-    const out: Ref[] = []
-    for (const r of cssRefs(text)) {
-      const ref: Ref = { id: r.id, per: perOf(r.property) }
-      // A custom property can be used on any element inside.
-      if (r.property.startsWith('--')) everywhere.push(ref)
-      else out.push(ref)
-    }
-    return out
-  }
+  let points = 0
+  let at = root
+  let level = 0
   for (const m of svg.matchAll(/<(\/?)([A-Za-z]+)([^<>]*)>|([^<]+)/g)) {
-    const parent = stack[stack.length - 1]
     if (m[4] !== undefined) {
-      if (parent.name === 'style') css += decode(m[4])
-      else if (m[4].trim()) parent.points += m[4].length
+      if (at.name === 'style') {
+        css += decode(m[4])
+        if (css.length > L.css) throw new TooMuch(CSS_SIZE)
+      } else if (m[4].trim()) at.points += m[4].length
+      if ((points += m[4].length) > L.points) throw new TooMuch(POINTS)
       continue
     }
     if (m[1]) {
-      if (stack.length > 1) stack.pop()
+      if (at.parent) {
+        at = at.parent
+        level--
+      }
       continue
     }
-    const n: Node = { name: m[2].toLowerCase(), children: [], refs: [], points: 0, classes: [] }
-    if (SHAPE.test(n.name)) n.points = 2
+    const n = node(m[2].toLowerCase(), at)
+    if (all.push(n) > L.drawn) throw new TooMuch(SHAPES)
+    // Each name as a browser reads it (`HREF` isn't `href`).
     const attrs = new Map<string, string>()
-    for (const a of m[3].matchAll(/([\w:.-]+)="([^"]*)"/g))
-      attrs.set(a[1].toLowerCase(), decode(a[2]))
+    for (const a of m[3].matchAll(/([\w:.-]+)="([^"]*)"/g)) attrs.set(a[1], decode(a[2]))
     const animates = ANIMATION.test(n.name)
     if (animates && ++animations > L.animations)
       throw new TooMuch(`it has more than ${L.animations} animations`)
-    const href = attrs.get('href') ?? attrs.get('xlink:href')
-    for (const [k, v] of attrs) {
-      if (k === 'd') n.points += pathPointsIn(v)
-      else if (k === 'points') n.points += Math.ceil(numbersIn(v) / 2)
+    const target = (attrs.get('attributeName') ?? '').toLowerCase()
+    const hrefs: string[] = []
+    for (const [name, v] of attrs) {
+      const k = name.toLowerCase()
+      if (k === 'href' || k === 'xlink:href') hrefs.push(v.slice(1))
+      else if (k === 'd' || k === 'points') n.points += pointsIn(v)
       else if (k === 'style') {
-        n.refs.push(...refsOf(v))
-        n.points += pathPoints(v)
-      } else if (k !== 'href' && k !== 'xlink:href')
+        readCss(v, (text) => refsOf(text, () => n))
+        n.points += cssPoints(v)
+      } else if (animates && /^(d|points)$/.test(target) && /^(to|from|by|values)$/.test(k))
+        n.points += pointsIn(v)
+      else if (v.includes('(')) {
         for (const r of v.matchAll(/url\(\s*["']?#([\w.:-]+)/gi))
-          n.refs.push({
-            id: r[1],
-            per: perOf(animates ? (attrs.get('attributename') ?? '').toLowerCase() : k)
-          })
+          n.refs.push({ id: r[1], per: per(animates ? target : k) })
+        n.points += cssPoints(v)
+      }
     }
+    if ((points += n.points) > L.points) throw new TooMuch(POINTS)
+    n.classes = (attrs.get('class') ?? '').split(/\s+/).filter(Boolean)
+    n.id = attrs.get('id')
+    if (n.id && !byId.has(n.id)) byId.set(n.id, n)
     if (animates) {
       // What it sets goes on the element it animates (its parent, or its href's).
       const classes =
-        attrs.get('attributename')?.toLowerCase() === 'class'
+        target === 'class'
           ? ['to', 'from', 'by', 'values'].flatMap((k) =>
               (attrs.get(k) ?? '').split(/[\s;]+/).filter(Boolean)
             )
           : []
-      if (href) later.push({ target: href.slice(1), refs: n.refs, classes })
+      if (hrefs.length) later.push({ targets: hrefs, refs: n.refs, classes, points: n.points })
       else {
-        parent.refs.push(...n.refs)
-        parent.classes.push(...classes)
+        for (const r of n.refs) at.refs.push(r)
+        for (const c of classes) at.classes.push(c)
       }
       n.refs = []
-    } else if (href) n.refs.push({ id: href.slice(1), per: 'once' })
-    n.classes.push(...(attrs.get('class') ?? '').split(/\s+/).filter(Boolean))
-    n.id = attrs.get('id')
-    if (n.id && !byId.has(n.id)) byId.set(n.id, n)
-    parent.children.push(n)
-    all.push(n)
+    } else for (const id of hrefs) n.refs.push({ id, per: 'once' })
+    at.children.push(n)
     if (!m[3].trimEnd().endsWith('/')) {
-      stack.push(n)
-      if (stack.length > L.depth + 1) throw new TooMuch(deep)
+      at = n
+      if (++level > L.depth) throw new TooMuch(DEEP)
     }
   }
-  for (const l of later) {
-    const n = byId.get(l.target)
-    n?.refs.push(...l.refs)
-    n?.classes.push(...l.classes)
-  }
-  // The stylesheet's references, on the elements their rules are for.
-  const rules = new Map<string, Ref[]>()
-  const cssOnly = css.replace(/\/\*[\s\S]*?\*\//g, '')
-  for (const r of cssRefs(cssOnly)) {
-    const ref: Ref = { id: r.id, per: perOf(r.property) }
-    const to = r.property.startsWith('--') ? 'all' : selectorsAt(cssOnly, r.at)
-    if (to === 'all') everywhere.push(ref)
-    else for (const s of to) rules.set(s, [...(rules.get(s) ?? []), ref])
-  }
+  for (const l of later)
+    for (const t of l.targets) {
+      const n = byId.get(t)
+      if (!n) continue
+      for (const r of l.refs) n.refs.push(r)
+      for (const c of l.classes) n.classes.push(c)
+      n.points += l.points
+    }
+  // The stylesheet: each rule's references once, linked from what its selectors are for.
+  const keys = new Map<string, Source>()
+  readCss(css, (text, open) =>
+    refsOf(text, () => {
+      const rule = open.at(-1)
+      if (!rule) return everywhere
+      if (rule.source) return rule.source
+      const own = (rule.source = source())
+      const to = keysOf(open)
+      for (const k of to ?? []) {
+        const s = keys.get(k) ?? source()
+        s.parts.push(own)
+        keys.set(k, s)
+      }
+      if (!to) everywhere.parts.push(own)
+      return own
+    })
+  )
   // A shape given in the stylesheet counts for every element (it may be any).
-  const shape = pathPoints(cssOnly)
+  const shape = cssPoints(css)
   for (const n of all) {
     if (NOT_PAINTED.test(n.name)) continue
     n.points += shape
-    n.refs.push(...everywhere)
-    for (const k of [n.name, ...(n.id ? [`#${n.id}`] : []), ...n.classes.map((c) => `.${c}`)])
-      n.refs.push(...(rules.get(k) ?? []))
+    n.parts.push(everywhere)
+    for (const k of [n.name, `#${n.id ?? ''}`, ...n.classes.map((c) => `.${c}`)]) {
+      const s = keys.get(k)
+      if (s) n.parts.push(s)
+    }
   }
 
-  const done = new Map<Node, Size>()
+  const add = (s: Size, x: Size, times = 1): void => {
+    s.drawn += x.drawn * times
+    s.points += x.points * times
+    s.depth = Math.max(s.depth, x.depth)
+  }
+  /** What the references of one kind add, together: worked out once. */
+  const sum = (from: Source, kind: Per, level: number): Size => {
+    const had = from.sums[kind]
+    if (had) return had
+    const s: Size = { drawn: 0, points: 0, depth: 0 }
+    for (const p of from.parts) add(s, sum(p, kind, level))
+    for (const r of from.refs) {
+      const to = r.per === kind ? byId.get(r.id) : undefined
+      if (to && (kind === 'once' || !GRADIENT.test(to.name))) add(s, sizeOf(to, level + 1))
+    }
+    from.sums[kind] = s
+    return s
+  }
   const open = new Set<Node>()
   const sizeOf = (n: Node, level: number): Size => {
-    const had = done.get(n)
-    if (had) return had
+    if (n.size) return n.size
     if (open.has(n)) throw new TooMuch('a part of it is drawn inside itself')
-    if (level > L.depth) throw new TooMuch(deep)
+    if (level > L.depth) throw new TooMuch(DEEP)
     open.add(n)
     const s: Size = { drawn: 1, points: n.points, depth: 0 }
-    const add = (x: Size, times = 1): void => {
-      s.drawn += x.drawn * times
-      s.points += x.points * times
-      s.depth = Math.max(s.depth, x.depth)
-    }
-    for (const c of n.children) if (!ONLY_USED.test(c.name)) add(sizeOf(c, level + 1))
-    const shapes = s.drawn
-    const points = Math.max(1, s.points)
-    const refs = n.refs.map((r) => ({ ...r, to: byId.get(r.id) }))
-    for (const r of refs) if (r.to && r.per === 'once') add(sizeOf(r.to, level + 1))
+    for (const c of n.children) if (!ONLY_USED.test(c.name)) add(s, sizeOf(c, level + 1))
+    add(s, sum(n, 'once', level))
     // A fill, stroke or marker goes to every shape inside, copies too.
-    const copies = { shapes: Math.max(shapes, s.drawn), points: Math.max(points, s.points) }
-    for (const r of refs)
-      if (r.to && r.per !== 'once' && !GRADIENT.test(r.to.name))
-        add(sizeOf(r.to, level + 1), copies[r.per])
+    const { drawn, points } = s
+    const paints = (from: Node): void => {
+      add(s, sum(from, 'shapes', level), drawn)
+      add(s, sum(from, 'points', level), Math.max(1, points))
+    }
+    paints(n)
+    // A pattern's or marker's content also has what's inherited where it's written.
+    if (DRAWN_ELSEWHERE.test(n.name)) for (let p = n.parent; p; p = p.parent) paints(p)
     s.depth++
     open.delete(n)
-    done.set(n, s)
-    if (s.depth > L.depth) throw new TooMuch(deep)
-    if (s.drawn > L.drawn)
-      throw new TooMuch(
-        `it draws more than ${L.drawn.toLocaleString('en-US')} shapes, copies included`
-      )
-    if (s.points > L.points)
-      throw new TooMuch(
-        `it draws more than ${L.points.toLocaleString('en-US')} points, copies included`
-      )
-    return s
+    if (s.depth > L.depth) throw new TooMuch(DEEP)
+    if (s.drawn > L.drawn) throw new TooMuch(SHAPES)
+    if (s.points > L.points) throw new TooMuch(POINTS)
+    return (n.size = s)
   }
   // The svg element is level 1.
   for (const c of root.children) sizeOf(c, 1)

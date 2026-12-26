@@ -95,6 +95,27 @@ describe('what an SVG draws', () => {
       'a marker where a path closes, again and again',
       `<path marker-mid="url(#m)" d="M0 0${'z'.repeat(300)}"/>`
     ],
+    [
+      'a fill a pattern’s shapes inherit where the pattern is written',
+      `<g fill="url(#p)"><defs><pattern id="q">${many}</pattern></defs></g><rect fill="url(#q)"/>`
+    ],
+    [
+      'a mask its shapes inherit by hand',
+      `<style>rect{mask:inherit}</style><g mask="url(#k)">${many}</g>`
+    ],
+    [
+      'a rule after a brace in a string',
+      `<style>.x{content:"}.b{";fill:url(#p)}</style>${rects(300, 'class="x"')}`
+    ],
+    ['a name in an attribute selector', `<style>[width="1.b"],[x]{fill:url(#p)}</style>${many}`],
+    [
+      'a class with letters of its own',
+      `<style>.né{fill:url(#p)}</style>${rects(300, 'class="né"')}`
+    ],
+    [
+      'the href a browser reads',
+      `<g id="one"/>${'<use href="#p2" HREF="#one"/>'.repeat(300)}<g id="p2">${many}</g>`
+    ],
     ['markers at every point', `<polyline marker-mid="url(#m)" points="${'1,2 '.repeat(300)}"/>`],
     ['an animation’s value', `<g><set attributeName="fill" to="url(#p)"/>${many}</g>`],
     [
@@ -107,6 +128,65 @@ describe('what an SVG draws', () => {
     ]
   ])('counts what’s drawn through %s', (_what, body) => {
     expect(problem(big + body)).toMatch(/shapes|inside itself/)
+  })
+
+  it('counts points wherever a shape can be given: CSS outlines, a path an animation sets', () => {
+    const outline = `polygon(${'calc(1px) 2px,'.repeat(3000)}0 0)`
+    const shapes = rects(1000)
+    expect(problem(`<style>rect{clip-path:${outline}}</style>${shapes}`)).toMatch(/points/)
+    expect(problem(rects(1000, `style="clip-path:${outline}"`))).toMatch(/points/)
+    const morph = `<path id="m"><animate attributeName="d" to="M0 0${'L1 2'.repeat(5000)}"/></path>`
+    expect(problem(morph + '<use href="#m"/>'.repeat(500))).toMatch(/points/)
+  })
+
+  it('CSS a browser would read in another way is refused, not guessed at', () => {
+    expect(problem('<style>.a{x:(}.b{y:);fill:url(#p)}</style>')).toMatch(
+      /stylesheet can’t be read/
+    )
+    // Joined up by the cleaning: a comment only in a string here.
+    expect(
+      problem(
+        '<style>.a{content:"//**/*"} rect{fill:url(#p)} .c{content:"*/"}</style>' + big + many
+      )
+    ).toMatch(/shapes|inside itself/)
+    expect(problem('<style>.a{fill://**/*x*/red}</style>')).toMatch(/stylesheet can’t be read/)
+    // Ordinary CSS isn't.
+    expect(
+      problem(
+        `<style>@media (prefers-color-scheme: dark){.a:not(.b){fill:rgb(1 2 3)}} .c::after{content:"it's (fine";}</style>${many}`
+      )
+    ).toBeNull()
+  })
+
+  it('a file or a stylesheet that’s too large is refused, used or not', () => {
+    expect(problem(`<defs>${rects(SVG_LIMITS.drawn)}</defs>`)).toMatch(/shapes/)
+    expect(problem(`<defs><path d="M0 0${'1 2 '.repeat(2_100_000)}"/></defs>`)).toMatch(/points/)
+    expect(problem(`<style>${'.a{fill:red}'.repeat(25_000)}</style>`)).toMatch(
+      /stylesheet is over 256 KB/
+    )
+  })
+
+  // The count runs in the main process, before the test draw's own limit.
+  it.each([
+    [
+      'thousands of rules shared by thousands of shapes',
+      `<style>${'.a{fill:url(#g)}'.repeat(15_000)}</style>${'<path class="a"/>'.repeat(20_000)}`
+    ],
+    [
+      'thousands of selectors on one rule with thousands of references',
+      `<style>${Array.from({ length: 10_000 }, (_, i) => `.c${i}`).join()}{${'fill:url(#g);'.repeat(10_000)}}</style>${Array.from({ length: 20_000 }, (_, i) => `<path class="c${i % 10_000}"/>`).join('')}`
+    ],
+    [
+      'many classes on each shape, a rule for each',
+      `<style>${Array.from({ length: 10_000 }, (_, i) => `.c${i}{fill:url(#g)}`).join('')}</style>${Array.from({ length: 20_000 }, (_, i) => `<path class="${Array.from({ length: 10 }, (_, k) => `c${(i * 10 + k) % 10_000}`).join(' ')}"/>`).join('')}`
+    ],
+    ['a path close to the limit', `<path d="M0 0${'L1 2'.repeat(1_990_000)}"/>`]
+  ])('is quick on %s', (_what, body) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g"/>${body}</svg>`
+    const from = performance.now()
+    expect(svgProblem(svg)).toBeNull()
+    // About 0.1 s each here; without the sums, minutes or out of memory.
+    expect(performance.now() - from).toBeLessThan(2_000)
   })
 
   it('counts a path given in the stylesheet', () => {
