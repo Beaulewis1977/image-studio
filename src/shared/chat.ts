@@ -161,6 +161,10 @@ export function isCodeDrawing(
   return a?.format === 'svg' && SVG_TOOLS.includes(a.tool?.name ?? '')
 }
 
+/** Why "Animate SVG" isn't there while Create is Code drawing: a message is one or the other. */
+export const ANIMATE_WHILE_DRAWING =
+  'Animate isn’t available while Create is Code drawing (SVG). Ask the drawing to move instead (“make the sun spin”), or pick an image model in Create.'
+
 /** This message is a code drawing (Chat mode only: Direct and General ignore the choice). */
 export function drawsCode(send: Pick<SendOptions, 'mode' | 'codeDrawing'>): boolean {
   return send.mode === 'chat' && !!send.codeDrawing

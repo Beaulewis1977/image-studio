@@ -4,11 +4,13 @@
 // request, never another. The drawing tool is a stand-in here; fake servers
 // only.
 
+import { writeFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Draft, Message, ReplyTool } from '../src/shared/chat'
 import { DRAW_OUTPUT_TOKENS } from '../src/shared/chat'
 import type { AnyTool } from '../src/main/tools/registry'
 import { encodePng } from '../src/main/fixtures/png'
+import { messagesPath } from '../src/main/chat/session-log'
 import {
   chatHarness,
   CLAUDE_CHAT,
@@ -187,6 +189,39 @@ describe('what a code drawing uses', () => {
       /mask or markup needs an image model/
     )
     await expect(h.chat.send(s.id, d)).rejects.toThrow(/mask or markup needs an image model/)
+  })
+
+  it('never goes with “Animate SVG”: refused in the estimate, on Send, and one already waiting', async () => {
+    await start('draw-animate')
+    const s = h.chat.createSession()
+    const d = drawing(call(0, 'cat'), { animate: { sourceId: null } })
+    const est = await h.chat.estimate(s.id, d)
+    expect(est.inputProblem).toMatch(/Animate isn’t available while Create is Code drawing/)
+    // Counted as a code drawing meanwhile: no image model, its own limit.
+    expect(est.includesImage).toBeUndefined()
+    expect(est.cost.lines.find((l) => l.unit === 'output_token')!.quantity).toBe(DRAW_OUTPUT_TOKENS)
+    await expect(h.chat.send(s.id, d)).rejects.toThrow(/Animate isn’t available/)
+    // A message with both that's in the chat all the same (Retry): nothing is sent.
+    await h.chat.send(s.id, drawing(call(0, '')))
+    const a = reply(await h.idle(s.id))
+    const sent = posts().length
+    await h.chat.flush()
+    const user = (await h.messages(s.id)).find((m) => m.id === a.replyTo)!
+    await writeFile(
+      messagesPath(h.dataDir, s.id),
+      [
+        { ...user, animate: { sourceId: null } },
+        { ...a, status: 'failed' }
+      ]
+        .map((m) => JSON.stringify({ t: 'put', m }))
+        .join('\n') + '\n'
+    )
+    await h.restart()
+    await h.chat.retry(s.id, a.id)
+    const again = reply(await h.idle(s.id))
+    expect(again.status).toBe('failed')
+    expect(again.error?.message).toMatch(/Animate isn’t available/)
+    expect(posts()).toHaveLength(sent)
   })
 
   it('a chat model without tools is refused', async () => {

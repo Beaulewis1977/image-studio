@@ -33,10 +33,10 @@ import {
   type MessageFile
 } from '@shared/documents'
 import { FileTray } from './FileTray'
-import { useAnimateInbox, type AnimatePick } from '@/lib/animate'
+import { useAnimateInbox, useDrawingFlag, type AnimatePick } from '@/lib/animate'
 import { useReuseInbox, type ReusePick } from '@/lib/reuse'
 import type { Draft, Estimate, InputPlan, SendOptions } from '@shared/chat'
-import { drawsCode, withPreset, type SendOptionsPatch } from '@shared/chat'
+import { ANIMATE_WHILE_DRAWING, drawsCode, withPreset, type SendOptionsPatch } from '@shared/chat'
 import type { StylePreset } from '@shared/entities'
 import { coerceEffort, coerceImageOptions, optionLabel } from '@shared/options'
 import type { ModelKind, ModelRef } from '@shared/providers/types'
@@ -175,6 +175,7 @@ export function Composer({
       setDrawFrom({ id: p.sourceId, ...(p.name ? { name: p.name } : {}) })
     }, [])
   )
+  useDrawingFlag(sessionId, !!opts && drawsCode(opts))
   const drawRef = useRef<() => void>(() => undefined)
   const [sending, setSending] = useState(false)
   const [items, setItemsState] = useState<TrayItem[]>(() => trays.get(draftKey) ?? [])
@@ -558,7 +559,10 @@ export function Composer({
           text: withPreset(text, preset) || ' ',
           ...(items.length ? { attachments: toAttachments(items) } : {}),
           ...(files.length ? { files: files.map((f) => f.assetId) } : {}),
-          ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
+          // Never both: a code drawing isn't "Animate SVG" (its chip says so).
+          ...(animate && opts.mode === 'chat' && !drawsCode(opts)
+            ? { animate: { sourceId: animate.sourceId } }
+            : {}),
           ...(drawFrom && drawsCode(opts) ? { drawFrom: drawFrom.id } : {})
         })
         .then(
@@ -737,8 +741,10 @@ export function Composer({
         ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
         ...(tray.length ? { attachments: toAttachments(tray) } : {}),
         ...(filesRef.current.length ? { files: filesRef.current.map((f) => f.assetId) } : {}),
-        ...(animate && opts.mode === 'chat' ? { animate: { sourceId: animate.sourceId } } : {}),
-        ...(drawFrom && drawsCode(opts) && !animate ? { drawFrom: drawFrom.id } : {}),
+        ...(animate && opts.mode === 'chat' && !drawing
+          ? { animate: { sourceId: animate.sourceId } }
+          : {}),
+        ...(drawFrom && drawing ? { drawFrom: drawFrom.id } : {}),
         ...(fileName.trim() ? { fileName: fileName.trim() } : {}),
         ...(how === 'steer' && busy ? { steer: true } : {})
       }
@@ -995,7 +1001,25 @@ ${notesBlock}`
           ))}
         </div>
       )}
-      {animate && opts.mode === 'chat' && (
+      {animate && drawing && (
+        <div
+          className="mx-3 mt-2 flex items-center gap-2 rounded-md border border-border bg-secondary/50 px-2 py-1 text-2xs"
+          role="status"
+          data-animate-blocked
+        >
+          <Sparkles className="size-3.5 text-subtle-foreground" />
+          <span>{ANIMATE_WHILE_DRAWING}</span>
+          <button
+            type="button"
+            aria-label="Close this hint"
+            className="ml-auto rounded p-0.5 text-muted-foreground hover:bg-secondary"
+            onClick={() => setAnimate(null)}
+          >
+            <X className="size-3" />
+          </button>
+        </div>
+      )}
+      {animate && opts.mode === 'chat' && !drawing && (
         <div
           className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/50 px-2 py-1 text-2xs"
           data-animate-chip
@@ -1032,7 +1056,7 @@ ${notesBlock}`
           </button>
         </div>
       )}
-      {drawFrom && drawing && !animate && (
+      {drawFrom && drawing && (
         <div
           className="mx-3 mt-2 flex items-center gap-2 rounded-md border border-border bg-secondary/50 px-2 py-1 text-2xs"
           data-draw-chip

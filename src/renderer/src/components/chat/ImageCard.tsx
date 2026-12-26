@@ -40,7 +40,13 @@ import {
   Printer
 } from 'lucide-react'
 import { PrintSaveDialog } from '../print/PrintSaveDialog'
-import { isCodeDrawing, keptCheckLine, type KeepInfo, type ReplyImage } from '@shared/chat'
+import {
+  ANIMATE_WHILE_DRAWING,
+  isCodeDrawing,
+  keptCheckLine,
+  type KeepInfo,
+  type ReplyImage
+} from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import { api, errorMessage } from '@/lib/api'
 import { useChats } from '@/lib/chat'
@@ -72,7 +78,7 @@ import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
 import { ConvertPanel } from '../media/ConvertPanel'
 import { SvgCodeDialog, TooComplexLine } from '../media/SvgCode'
-import { animateInComposer } from '@/lib/animate'
+import { animateInComposer, useAnimateBlocked } from '@/lib/animate'
 import { isMoving, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
 import { inLibrary, isLargeImage, largeSize } from '@shared/edits'
@@ -292,6 +298,8 @@ function ImageCardInner({
   // A video (a conversion) can't go to an image model: no Edit, mask, markup,
   // variations, regenerate, background or reference for it.
   const sessionId = asset?.media === 'video' ? undefined : chatId
+  // Its Create is Code drawing: Animate isn't available, the drawing can move by itself.
+  const noAnimate = useAnimateBlocked(sessionId)
   const converted = asset?.lineage?.kind === 'convert'
   // The chat model drew it as code (1.14.0): changed as code too, never by an image model.
   const drawn = isCodeDrawing(asset)
@@ -533,6 +541,7 @@ function ImageCardInner({
             )}
             {sessionId && asset && svg && (
               <DropdownMenuItem
+                disabled={noAnimate}
                 onSelect={() => {
                   animateInComposer(sessionId, { sourceId: asset.id, name: asset.name })
                   toast('In the composer: say how it should move')
@@ -542,6 +551,11 @@ function ImageCardInner({
               >
                 <Sparkles /> Animate…
               </DropdownMenuItem>
+            )}
+            {sessionId && asset && svg && noAnimate && (
+              <p className="max-w-64 px-2 pb-1.5 text-2xs text-muted-foreground" data-animate-hint>
+                {ANIMATE_WHILE_DRAWING}
+              </p>
             )}
             {!phone && svg && (
               <DropdownMenuItem onSelect={() => setCode(true)} data-card-code>

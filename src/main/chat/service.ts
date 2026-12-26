@@ -37,6 +37,7 @@ import type {
 } from '@shared/chat'
 import {
   ANIMATE_OUTPUT_TOKENS,
+  ANIMATE_WHILE_DRAWING,
   DRAW_OUTPUT_TOKENS,
   drawsCode,
   SVG_TOOLS,
@@ -1310,8 +1311,9 @@ export class ChatService {
     const chatInfo = this.d.registry.model(send.chatModel)
     const imageInfo = this.d.registry.model(send.imageModel)
     const videoInfo = send.videoModel ? this.d.registry.model(send.videoModel) : undefined
-    // A code drawing (1.14.0): the chat model draws; no image path at all.
-    const draw = drawsCode(send) && !animate
+    // A code drawing (1.14.0): the chat model draws; no image path at all, and
+    // never "Animate SVG" too (drawProblem refuses a message with both).
+    const draw = drawsCode(send)
     // General mode (Phase 11): a text chat, no image path and no tools.
     const mode =
       resumeMode ??
@@ -1329,7 +1331,7 @@ export class ChatService {
       chatInfo,
       imageInfo,
       videoInfo,
-      ...(animate ? { animate: true } : {}),
+      ...(animate && !draw ? { animate: true } : {}),
       ...(draw ? { draw: true } : {}),
       ...(phone ? { phone: true } : {}),
       ...(helper ? { helper: true } : {}),
@@ -2126,9 +2128,16 @@ export class ChatService {
     if (cant) throw new Error(cant)
   }
 
-  /** Why a code drawing can't be sent as it is (null: it can, or it isn't one). */
-  private drawProblem(draft: Draft): string | null {
-    if (!drawsCode(draft) || draft.animate) return null
+  /**
+   * Why a code drawing can't be sent as it is (null: it can, or it isn't one):
+   * checked for the estimate, on Send, and again right before it runs.
+   */
+  private drawProblem(
+    draft: Pick<Draft, 'mode' | 'codeDrawing' | 'chatModel' | 'attachments' | 'animate'>
+  ): string | null {
+    if (!drawsCode(draft)) return null
+    // One or the other: Animate SVG has its own (larger) limit and tools.
+    if (draft.animate) return ANIMATE_WHILE_DRAWING
     const info = this.d.registry.model(draft.chatModel)
     if (!info?.chat?.functionTools)
       return `${info?.label ?? draft.chatModel.model} can’t use the app’s tools, so it can’t draw with code: pick another chat model.`
@@ -2143,8 +2152,7 @@ export class ChatService {
    * model can make). Undefined: it writes none.
    */
   private svgTokens(send: SendOptions, animate: boolean): number | undefined {
-    if (animate) return ANIMATE_OUTPUT_TOKENS
-    if (!drawsCode(send)) return undefined
+    if (!drawsCode(send)) return animate ? ANIMATE_OUTPUT_TOKENS : undefined
     const own = this.d.registry.model(send.chatModel)?.chat?.maxOutputTokens
     return Math.min(DRAW_OUTPUT_TOKENS, own ?? DRAW_OUTPUT_TOKENS)
   }
@@ -2235,7 +2243,7 @@ export class ChatService {
       ...(action ? { action } : {}),
       ...(preset ? { preset } : {}),
       ...(animate && send.mode === 'chat' ? { animate } : {}),
-      ...(drawFrom && drawsCode(send) && !animate ? { drawFrom } : {}),
+      ...(drawFrom && drawsCode(send) ? { drawFrom } : {}),
       ...(fileName ? { fileName } : {}),
       ...(helper ? { helper: true as const } : {}),
       ...(helper && helperLayer ? { helperLayer } : {}),
@@ -3724,6 +3732,12 @@ export class ChatService {
         ),
         'no'
       )
+    // A code drawing that can't go (with "Animate SVG", say): never sent.
+    const cant = resume
+      ? null
+      : this.drawProblem({ ...send, attachments: user.attachments, animate: user.animate })
+    if (cant)
+      throw new ProviderError(appError('bad_request', 'The drawing can’t be sent', cant), 'no')
     // A chat with a PDF needs a chat model that reads PDFs (Phase 11).
     if (!resume) {
       const fp = this.fileProblem(send, undefined, chatFiles(rt.log.list(), user.id))

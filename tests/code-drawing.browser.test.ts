@@ -104,6 +104,47 @@ describe('Create → Code drawing', () => {
   })
 })
 
+describe('Animate while Create is Code drawing', () => {
+  it('isn’t available: the card’s item is off with a hint, and a message never carries both', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    await inChat({ codeDrawing: 'ok' }, async (page, composer, create) => {
+      const card = page.locator('[data-message-id="m-a9"]')
+      const menu = page.locator('[data-image-menu]')
+      const openMenu = async (): Promise<void> => {
+        await card.locator('[data-image-card="done"]').hover()
+        await card.getByRole('button', { name: 'More actions' }).click()
+      }
+      // An image model is picked: Animate goes to the composer.
+      await openMenu()
+      expect(await menu.locator('[data-animate-hint]').count()).toBe(0)
+      await menu.locator('[data-card-animate]').click()
+      await expect.poll(() => composer.locator('[data-animate-chip]').count()).toBe(1)
+      // Code drawing picked after it: the chip becomes the hint, and only the drawing goes.
+      await create.click()
+      await page.locator('[data-code-drawing]').click()
+      await expect
+        .poll(() => composer.locator('[data-animate-blocked]').textContent())
+        .toMatch(/isn’t available while Create is Code drawing.*make the sun spin/)
+      expect(await composer.locator('[data-animate-chip]').count()).toBe(0)
+      await send(page, composer, 'Make the sun spin')
+      expect(await lastSent(page)).toMatchObject({ codeDrawing: true })
+      expect(await lastSent(page)).not.toHaveProperty('animate')
+      await expect.poll(() => composer.locator('[data-animate-blocked]').count()).toBe(0)
+      const estimates = await calls(page, 'estimate')
+      expect(
+        estimates
+          .map((a) => a[1] as Record<string, unknown>)
+          .filter((d) => d.codeDrawing && d.animate)
+      ).toEqual([])
+      await openMenu()
+      expect(await menu.locator('[data-card-animate]').getAttribute('aria-disabled')).toBe('true')
+      expect(await menu.locator('[data-animate-hint]').textContent()).toMatch(/make the sun spin/)
+    })
+  })
+})
+
 describe('a code drawing’s card', () => {
   it('has no image-model actions; View code shows text that never runs', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
