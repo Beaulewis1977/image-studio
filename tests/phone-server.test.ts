@@ -178,7 +178,9 @@ async function start(spending?: Parameters<typeof chatHarness>[1]): Promise<void
     },
     call: callAsPhone,
     image: async (id, kind) => {
-      if (kind !== 'full' && kind !== 'download') return undefined
+      // An SVG the PC can't draw (too complex): why, with a path in it.
+      if (kind === 'pixels' && id === 'heavy-svg') throw new Error('C:\\Users\\x\\heavy.svg')
+      if (kind !== 'full' && kind !== 'download' && kind !== 'pixels') return undefined
       wholeFile.push(id)
       const f = await h.images.fileOf(id)
       if (!f) return undefined
@@ -446,6 +448,14 @@ describe('the server', () => {
     expect(String(full.headers['content-type'])).toMatch(/^image\//)
     // Opened on its own (an SVG in a new tab), nothing in it runs.
     expect(String(full.headers['content-security-policy'])).toMatch(/default-src 'none'.*sandbox/)
+    // To decode on the phone (1.14.0): never kept there; one that can't be made says why.
+    expect((await raw('GET', `/api/image/${id}/pixels`)).status).toBe(401)
+    const px = await raw('GET', `/api/image/${id}/pixels`, { headers: auth })
+    expect([px.status, px.headers['cache-control']]).toEqual([200, 'no-store'])
+    const none = await raw('GET', '/api/image/heavy-svg/pixels', { headers: auth })
+    expect(none.status).toBe(422)
+    expect(none.body.toString()).toMatch(/can’t be drawn/)
+    expect(none.body.toString()).not.toMatch(/Users/)
     const dl = await raw('GET', `/api/image/${id}/download`, { headers: auth })
     expect(String(dl.headers['content-disposition'])).toMatch(/^attachment; filename="[^"\\/]+"$/)
     expect(dl.body.equals(full.body)).toBe(true)

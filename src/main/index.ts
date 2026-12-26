@@ -118,7 +118,7 @@ import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from './phone/devices'
 import { PhoneService, webAppFile } from './phone/service'
 import { fakeTailscale, TailscaleClient } from './phone/tailscale'
 import { webAssets } from './phone/web-assets'
-import type { ImageKind } from './phone/server'
+import { phoneImage } from './phone/image'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { registerFilesIpc } from './ipc-files'
@@ -142,7 +142,6 @@ import { drawTools } from './tools/draw-tools'
 import { mediaTools } from './tools/media-tools'
 import { fileTools } from './tools/file-tools'
 import { FilePreviews } from './files/ai-previews'
-import { forDownload, isSvg } from './media/svg-safe'
 import { svgToPng } from './media/svg-png'
 import { SvgShow } from './media/svg-show'
 
@@ -1044,34 +1043,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     }
     return icons.get(k)
   }
-  const phoneImage = async (
-    id: string,
-    kind: ImageKind
-  ): Promise<{ body: Buffer; type: string; name?: string } | undefined> => {
-    const thumb = kind === 'thumb-256' || kind === 'thumb-512'
-    if (thumb) {
-      const p = await thumbs.get(id, kind === 'thumb-512' ? 512 : 256).catch(() => null)
-      if (p) return { body: await readFile(p), type: 'image/webp' }
-    }
-    // Only images the app knows, from inside its own folders (as studio-asset://).
-    const f = await images.fileOf(id)
-    if (!f) return undefined
-    // An SVG has no thumbnail: its own file, cleaned, as below (1.10.0: the
-    // phone's image screen always asks for a thumbnail). Anything else: none.
-    if (thumb && !isSvg(f)) return undefined
-    const raw = await readFile(f.path).catch(() => null)
-    // An SVG the phone shows: only one that may be drawn live, as on the PC
-    // (1.14.0); Save to phone still gets the file itself.
-    if (raw && isSvg(f) && kind !== 'download') {
-      const svg = await svgShow.forShow(id, raw, thumb ? 512 : undefined).catch(() => undefined)
-      return svg ? { body: Buffer.from(svg), type: 'image/svg+xml' } : undefined
-    }
-    // An SVG goes cleaned (older ones weren't when saved): like a PC export.
-    const body = raw ? forDownload(raw, f.mime) : null
-    return body
-      ? { body: Buffer.from(body), type: f.mime, name: db.assets.get(id)?.name }
-      : undefined
-  }
   const phone = new PhoneService({
     store: phoneStore,
     settings: () => settings.value.phone,
@@ -1079,7 +1050,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       settings.update({ phone: next })
     },
     call: callAsPhone,
-    image: phoneImage,
+    image: phoneImage({
+      fileOf: (id) => images.fileOf(id),
+      thumb: (id, size) => thumbs.get(id, size),
+      show: svgShow,
+      nameOf: (id) => db.assets.get(id)?.name
+    }),
     // A video's own file and size: its byte ranges are streamed, never read whole.
     video: async (id) => {
       const f = await images.fileOf(id)

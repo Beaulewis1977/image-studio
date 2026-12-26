@@ -12,6 +12,7 @@ import { imageFacts } from '../src/main/chat/context'
 import { GalleryService } from '../src/main/gallery/service'
 import { ThumbnailService } from '../src/main/gallery/thumbs'
 import { encodePng } from '../src/main/fixtures/png'
+import { phoneImage } from '../src/main/phone/image'
 import { thumbSrc } from '../src/renderer/src/lib/gallery-grid'
 import { FREEZE_SVG } from '../tools/fake-openai/freeze-svg'
 import { chatHarness, type ChatHarness } from './chat-harness'
@@ -224,6 +225,37 @@ describe('any saved SVG', () => {
     })
     await expect(h.chat.imageBytes(other.id)).rejects.toThrow(/took too long/)
     expect(drew).toHaveLength(1)
+  })
+
+  it('the phone gets the same checked PNG to copy or paint on, never the SVG', async () => {
+    h = await chatHarness('svg-show-phone')
+    const get = phoneImage({
+      fileOf: (id) => h.images.fileOf(id),
+      thumb: async () => null,
+      show,
+      nameOf: (id) => h.db.assets.get(id)?.name
+    })
+    const a = await saveSvg(CIRCLE)
+    const px = (await get(a.id, 'pixels'))!
+    expect(px.type).toBe('image/png')
+    expect([...px.body.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47])
+    expect(drew).toEqual([{ svg: CIRCLE, width: 200, height: 100 }])
+    // To look at: the SVG, as before.
+    expect((await get(a.id, 'full'))!.type).toBe('image/svg+xml')
+    const heavy = await saveSvg(FREEZE_SVG)
+    await expect(get(heavy.id, 'pixels')).rejects.toThrow(/too complex/)
+    expect(drew).toHaveLength(1)
+    // Any other image: its own file.
+    const photo = encodePng(8, 8, () => [1, 2, 3, 255])
+    const p = await h.images.save({
+      bytes: photo,
+      mime: 'image/png',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'p'
+    })
+    expect([...(await get(p.id, 'pixels'))!.body]).toEqual([...photo])
   })
 
   it('one that couldn’t be tried isn’t shown and nothing is recorded: tried again next time', async () => {
