@@ -37,8 +37,13 @@ export interface SvgShowDeps {
   record(id: string, found: Pick<Asset, 'svgDrawn' | 'animated' | 'durationMs'>): void
 }
 
-/** What the check of one cleaned SVG found. `why`: too heavy, in a few words. */
-export type SvgVerdict = { state: 'ok'; png?: Uint8Array } | { state: 'heavy'; why: string }
+/**
+ * What the check of one cleaned SVG found. `why`: too heavy, in a few words.
+ * unreadable: a browser can't read it (a tag or a name it doesn't know the
+ * meaning of), so it shows nothing: harmless to show, never one to save.
+ */
+export type SvgVerdict =
+  { state: 'ok'; png?: Uint8Array } | { state: 'heavy'; why: string } | { state: 'unreadable' }
 
 /** The test draw's size: the SVG's own shape, its longest side TEST_DRAW_PX. */
 export function testSize(svg: string, px = TEST_DRAW_PX): { width: number; height: number } {
@@ -73,8 +78,7 @@ export class SvgShow {
     const times = a.animated ? [0, Math.round(length / 3), Math.round((length * 2) / 3)] : [0]
     const r = await this.d.testDraw(svg, width, height, times, TEST_DRAW_MS)
     if (r.state === 'heavy') return { state: 'heavy', why: 'it takes too long to draw' }
-    // One a browser can't read draws nothing: harmless.
-    return r.state === 'ok' ? { state: 'ok', png: r.png } : { state: 'ok' }
+    return r
   }
 
   /**
@@ -95,8 +99,9 @@ export class SvgShow {
     const had = this.d.asset(id)?.svgDrawn
     if (had?.check === SVG_CHECK && had.sha256 === sha256) return had.ok
     const v = await this.check(svg)
-    const ok = v.state === 'ok'
-    if (!ok) log.info(`An SVG isn't drawn live: ${v.why}`)
+    // One a browser can't read draws nothing: harmless.
+    const ok = v.state !== 'heavy'
+    if (v.state === 'heavy') log.info(`An SVG isn't drawn live: ${v.why}`)
     this.d.record(id, { svgDrawn: { check: SVG_CHECK, sha256, ok }, ...svgMoves(svg) })
     return ok
   }

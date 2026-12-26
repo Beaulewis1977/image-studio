@@ -153,6 +153,15 @@ describe('any saved SVG', () => {
     await expect(h.uploads.addCopy(a.id, png, ['png'])).rejects.toThrow(/too complex to draw/)
   })
 
+  it('one a browser can’t read is served as it was (it shows nothing)', async () => {
+    h = await chatHarness('svg-show-unreadable')
+    const a = await saveSvg(CIRCLE)
+    answer = async () => ({ state: 'unreadable' })
+    expect(await (await serve(`studio-asset://${a.id}`)).text()).toContain('<circle r="9"/>')
+    expect(await show.check(CIRCLE)).toEqual({ state: 'unreadable' })
+    expect(h.db.assets.get(a.id)!.svgDrawn).toMatchObject({ ok: true })
+  })
+
   it('the window never gets an SVG to decode: a PNG the hidden window drew, or nothing', async () => {
     h = await chatHarness('svg-show-pixels', {}, { svgPixels: (id, b) => show.pixels(id, b) })
     const a = await saveSvg(CIRCLE)

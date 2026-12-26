@@ -211,6 +211,28 @@ describe('the drawing tools', () => {
     expect(saved().map((a) => a.name)).toEqual(['b'])
   })
 
+  it('one a browser can’t read is refused, and nothing is saved: drawn, changed or animated', async () => {
+    await start('draw-unreadable')
+    const { sid } = await beach()
+    testDraw = async () => ({ state: 'unreadable' })
+    const moving = BEACH.replace('/></svg>', '><animate attributeName="r" to="9"/></circle></svg>')
+    const asks: Draft[] = [
+      drawing(call(0, 'draw_svg', { name: 'a', svg: BEACH.replace('30', '31') })),
+      drawing(call(0, 'edit_svg', edits(['r="30"', 'r="60"']))),
+      {
+        ...h.draft(call(0, 'animate_svg', { name: 'b', svg: moving })),
+        animate: { sourceId: null }
+      }
+    ]
+    for (const d of asks) {
+      await h.chat.send(sid, d)
+      const t = toolsOf(reply(await h.idle(sid)))[0]
+      expect(t.status).toBe('failed')
+      expect(t.note).toMatch(/its code has a mistake/)
+    }
+    expect(saved()).toHaveLength(1)
+  })
+
   it('Claude is asked to stream the long argument (so minutes of writing aren’t silence); other tools as before', async () => {
     await start('draw-eager')
     const s = h.chat.createSession()

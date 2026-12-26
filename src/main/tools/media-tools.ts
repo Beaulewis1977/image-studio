@@ -77,7 +77,7 @@ function byHandle(ctx: ToolCallCtx): Map<string, string> {
 
 /**
  * An SVG the chat model wrote (1.14.0), cleaned and checked: not too large,
- * and not too heavy to show; or why not. One that couldn't be tried (the app
+ * not too heavy to show, and one a browser can read; or why not. One that couldn't be tried (the app
  * is closing) is kept: it was paid for, and it's tried again before it's ever
  * shown.
  */
@@ -95,9 +95,11 @@ export async function checkWritten(
   if (Buffer.byteLength(safe.svg) > maxBytes)
     return { problem: `The SVG is over ${maxBytes / 1024} KB: make it simpler.` }
   const v = await d.checkSvg(safe.svg).catch(() => null)
-  return v?.state === 'heavy'
-    ? { problem: `The SVG is too complex to show: ${v.why}. Make it simpler.` }
-    : safe
+  if (v?.state === 'heavy')
+    return { problem: `The SVG is too complex to show: ${v.why}. Make it simpler.` }
+  if (v?.state === 'unreadable')
+    return { problem: 'The SVG can’t be shown: its code has a mistake a browser can’t read past.' }
+  return safe
 }
 
 /** "Sun (3 KB) · removed: <script> · text-model cost only…", for a written SVG's card. */
