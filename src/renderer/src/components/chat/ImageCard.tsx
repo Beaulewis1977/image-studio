@@ -79,7 +79,7 @@ import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
 import { ConvertPanel } from '../media/ConvertPanel'
 import { SvgCodeDialog, TooComplexLine } from '../media/SvgCode'
 import { animateInComposer, useAnimateBlocked } from '@/lib/animate'
-import { isMoving, usePlayback } from '@/lib/playback'
+import { isMoving, unchecked, usePlayback } from '@/lib/playback'
 import { OUTPUTS, type OutputFormat } from '@shared/recipe'
 import { inLibrary, isLargeImage, largeSize } from '@shared/edits'
 import { Conversions } from './Conversions'
@@ -439,7 +439,11 @@ function ImageCardInner({
               src={imageUrl(item.assetId, 'thumb-512')}
               alt={prompt || 'Generated image'}
               loading="lazy"
-              onLoad={() => setLoaded((n) => n + 1)}
+              onLoad={() => {
+                setLoaded((n) => n + 1)
+                // Checked as its picture was made: does it move (its Play button)?
+                if (unchecked(asset)) setReload((n) => n + 1)
+              }}
               className="block max-h-[420px] max-w-[min(100%,520px)] object-contain"
               {...(large ? { 'data-shown-smaller': true } : {})}
             />

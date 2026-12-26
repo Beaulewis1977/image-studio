@@ -215,6 +215,8 @@ export interface StubState {
   lastEstimate?: Draft
   /** Images a test has "moved to the Trash": getAsset finds nothing (Phase 14b). */
   goneAssets?: string[]
+  /** The 'unchecked' drawing has been checked (its still picture was asked for; 1.14.0). */
+  drawChecked?: boolean
   /** While set, send waits here (after it's logged) until the test lets it through. */
   sendHold?: (() => void)[] | null
   /** While set, getAsset waits here until the test lets it through. */
@@ -1918,6 +1920,9 @@ export function installStubApi(opts: StubOptions = {}): StubState {
       const hold = state.assetHold
       if (hold) await new Promise<void>((r) => hold.push(r))
       if (state.goneAssets?.includes(id)) return null
+      // 'unchecked': an animated SVG from before 1.14.0, whose record says nothing
+      // until its still picture has been asked for (stub.drawChecked).
+      const drawChecked = opts.codeDrawing !== 'unchecked' || !!state.drawChecked
       if (id === 'draw-1')
         return {
           id,
@@ -1932,8 +1937,10 @@ export function installStubApi(opts: StubOptions = {}): StubState {
           sessionId: 's-3',
           createdAt: NOW,
           tool: { name: 'draw_svg', source: { kind: 'app' as const } },
-          svgDrawn: { check: 1, sha256: 'x', ok: opts.codeDrawing !== 'heavy' },
-          ...(opts.codeDrawing === 'ok' ? {} : { animated: true, durationMs: 3000 })
+          ...(drawChecked
+            ? { svgDrawn: { check: 1, sha256: 'x', ok: opts.codeDrawing !== 'heavy' } }
+            : {}),
+          ...(opts.codeDrawing === 'ok' || !drawChecked ? {} : { animated: true, durationMs: 3000 })
         }
       const a = stubAssets.get(id) ?? state.gallery.images.find((x) => x.id === id)
       if (a) return a

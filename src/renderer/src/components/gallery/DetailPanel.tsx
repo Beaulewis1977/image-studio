@@ -29,7 +29,7 @@ import { inLibrary, type LineageTree as Tree } from '@shared/edits'
 import { formatBytes } from '@shared/format'
 import { optionValueLabel } from '@shared/options'
 import { describeFile } from '@shared/documents'
-import { originLabel } from '@shared/gallery'
+import { originLabel, svgStaysStill } from '@shared/gallery'
 import { isCodeDrawing, keptCheckLine } from '@shared/chat'
 import { api, errorMessage } from '@/lib/api'
 import { costBreakdown, formatCost } from '@/lib/cost'
@@ -190,9 +190,7 @@ export function DetailPanel({
           >
             {d.file === 'ok' ? (
               <img
-                src={
-                  a.format === 'svg' && !a.animated ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')
-                }
+                src={svgStaysStill(a) ? imageUrl(a.id) : imageUrl(a.id, 'thumb-512')}
                 alt=""
                 className="size-full object-contain"
                 onLoad={() => setLoaded((n) => n + 1)}

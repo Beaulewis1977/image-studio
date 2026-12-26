@@ -141,8 +141,8 @@ export const cellId = (id: string): string => `gallery-cell-${id}`
 
 /** The tile's picture: the cached thumbnail (the image itself for formats with none). */
 export function thumbSrc(c: GalleryCard, px: number): string {
-  // An animated SVG has a still one (1.14.0); any other is drawn sharp at any size.
-  if (c.format === 'svg' && !c.animated) return imageUrl(c.id)
+  // An SVG known not to move is drawn sharp at any size (1.14.0); any other shows a still one.
+  if (c.svgStill) return imageUrl(c.id)
   const size = px > 280 ? 512 : 256
   return imageUrl(c.id, size === 512 ? 'thumb-512' : 'thumb-256', c.version)
 }

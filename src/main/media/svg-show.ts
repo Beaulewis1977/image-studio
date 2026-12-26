@@ -83,28 +83,37 @@ export class SvgShow {
   }
 
   /**
-   * What to draw for a saved SVG (`px`: its longest side, when it says no
-   * size of its own): its cleaned text, or the app's own "Too
-   * complex to preview" picture. Throws when it couldn't be tried yet.
+   * What to draw for a saved SVG: its cleaned text, or the app's own "Too
+   * complex to preview" picture. `thumb`: for a thumbnail, this many pixels on
+   * its longest side when it says no size of its own; never one that moves
+   * (its thumbnail is a still picture, made elsewhere). Throws when there's
+   * nothing to show (it couldn't be tried yet).
    */
-  async forShow(id: string, bytes: Uint8Array, px = TEST_DRAW_PX): Promise<string> {
+  async forShow(id: string, bytes: Uint8Array, thumb?: number): Promise<string> {
     const safe = sanitizeSvg(bytes)
     // Not an SVG at all: an empty picture, as a browser would show.
     if (!safe) return EMPTY
-    return (await this.passes(id, safe.svg)) ? withSize(safe.svg, px) : TOO_COMPLEX_SVG
+    if (!(await this.passes(id, safe.svg)).ok) return TOO_COMPLEX_SVG
+    if (thumb !== undefined && svgAnimation(safe.svg).animated)
+      throw new Error('An SVG that moves has a still thumbnail only.')
+    return withSize(safe.svg, thumb ?? TEST_DRAW_PX)
   }
 
-  /** May this saved SVG (cleaned) be drawn? What its record says, else it's tried now (and recorded). */
-  private async passes(id: string, svg: string): Promise<boolean> {
+  /**
+   * May this saved SVG (cleaned) be drawn? What its record says, else it's
+   * tried now (and recorded, with whether it moves). `png`: the picture of a
+   * try just made.
+   */
+  private async passes(id: string, svg: string): Promise<{ ok: boolean; png?: Uint8Array }> {
     const sha256 = hashOf(svg)
     const had = this.d.asset(id)?.svgDrawn
-    if (had?.check === SVG_CHECK && had.sha256 === sha256) return had.ok
+    if (had?.check === SVG_CHECK && had.sha256 === sha256) return { ok: had.ok }
     const v = await this.check(svg)
     // One a browser can't read draws nothing: harmless.
     const ok = v.state !== 'heavy'
     if (v.state === 'heavy') log.info(`An SVG isn't drawn live: ${v.why}`)
     this.d.record(id, { svgDrawn: { check: SVG_CHECK, sha256, ok }, ...svgMoves(svg) })
-    return ok
+    return { ok, ...(v.state === 'ok' && v.png ? { png: v.png } : {}) }
   }
 
   /**
@@ -116,7 +125,7 @@ export class SvgShow {
   async pixels(id: string, bytes: Uint8Array): Promise<Uint8Array> {
     const safe = sanitizeSvg(bytes)
     if (!safe) throw new Error('That isn’t an SVG the app can read.')
-    if (!(await this.passes(id, safe.svg)))
+    if (!(await this.passes(id, safe.svg)).ok)
       throw new Error('This SVG is too complex to draw, so it can’t be attached or painted on.')
     const a = this.d.asset(id)
     const { width, height } =
@@ -131,12 +140,17 @@ export class SvgShow {
 
   /**
    * An animated SVG's first frame (a PNG, for its thumbnail: a still where it
-   * must not move), or null: it can't be drawn.
+   * must not move), or null: it doesn't move, or can't be drawn. One saved
+   * before 1.14.0 is checked here, so its record says from then on.
    */
-  async still(bytes: Uint8Array): Promise<Uint8Array | null> {
+  async still(id: string, bytes: Uint8Array): Promise<Uint8Array | null> {
     const safe = sanitizeSvg(bytes)
-    const v = safe ? await this.check(safe.svg) : null
-    return (v?.state === 'ok' && v.png) || null
+    if (!safe) return null
+    const { ok, png } = await this.passes(id, safe.svg)
+    if (!ok || !svgAnimation(safe.svg).animated) return null
+    if (png) return png
+    const v = await this.check(safe.svg)
+    return (v.state === 'ok' && v.png) || null
   }
 }
 

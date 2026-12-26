@@ -46,7 +46,7 @@ import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
 import { CONVERT_TMP } from '../media/convert'
 import { svgToPng } from '../media/svg-png'
-import { isSvgMime, sanitizeSvg, svgBox, withViewBox } from '../media/svg-safe'
+import { isSvgMime, sanitizeSvg, svgAnimation, svgBox, withViewBox } from '../media/svg-safe'
 import type { SvgFrameRenderer } from '../media/svg-tiles'
 import type { Database } from '../services/db'
 import { buildMeta, sidecarText } from './metadata'
@@ -190,9 +190,11 @@ export class PrintSaveService {
     const f = await this.d.fileOf(a.id)
     if (!f) return { ...base, problem: 'Its file isn’t available.' }
     if (isSvgMime(f.mime) && this.d.svg) {
-      if (a.animated) return { ...base, problem: `${NOT_STILL} (this SVG is animated)` }
       const drawn = await readSvg(f.path)
       if (!drawn) return { ...base, problem: 'Its SVG couldn’t be read.' }
+      // From its own code: an older SVG's record may not say that it moves.
+      if (svgAnimation(drawn.svg).animated)
+        return { ...base, problem: `${NOT_STILL} (this SVG is animated)` }
       return { ...base, ...drawPlan(drawn.box, to) }
     }
     // The type from the record first: nothing of a video or another kind of file is read.

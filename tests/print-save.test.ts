@@ -594,8 +594,17 @@ describe('an SVG (1.14.0): drawn at the print’s own pixels, never enlarged', (
       'image/svg+xml'
     )
     const long = await s.save(svg('1 100'), 'long', card, 'image/svg+xml')
-    const [m, l] = await s.svc.plan([moves.id, long.id])
+    // One saved before 1.14.0, its record saying nothing: read from its own code.
+    const older = await s.save(
+      svg('8.15 11.1', '<style>@keyframes a{to{opacity:0}}</style>'),
+      'older',
+      card,
+      'image/svg+xml'
+    )
+    s.h.db.assets.put({ ...older, animated: undefined, durationMs: undefined })
+    const [m, l, o] = await s.svc.plan([moves.id, long.id, older.id])
     expect(m.problem).toMatch(/still images \(this SVG is animated\)/)
+    expect(o.problem).toBe(m.problem)
     expect(l.problem).toMatch(/too large to make/)
     const a = await s.save(svg('100 100'), 'a', card, 'image/svg+xml')
     const f = await s.svc.chooseFolder([a.id])

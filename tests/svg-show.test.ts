@@ -6,9 +6,12 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message, ReplyImage } from '../src/shared/chat'
 import type { TestDraw } from '../src/main/media/svg-tiles'
+import type { GalleryCard } from '../src/shared/gallery'
 import { imageFacts } from '../src/main/chat/context'
+import { GalleryService } from '../src/main/gallery/service'
 import { ThumbnailService } from '../src/main/gallery/thumbs'
 import { encodePng } from '../src/main/fixtures/png'
+import { thumbSrc } from '../src/renderer/src/lib/gallery-grid'
 import { FREEZE_SVG } from '../tools/fake-openai/freeze-svg'
 import { chatHarness, type ChatHarness } from './chat-harness'
 
@@ -241,7 +244,7 @@ describe('an animated SVG', () => {
       fileOf: (id) => h.images.fileOf(id),
       asset: (id) => h.db.assets.get(id),
       assets: () => h.db.assets.list(),
-      svgStill: (bytes) => show.still(bytes),
+      svgStill: (id, bytes) => show.still(id, bytes),
       render: async (bytes, mime) => {
         made.push({ bytes, mime })
         return new Uint8Array([1])
@@ -262,6 +265,39 @@ describe('an animated SVG', () => {
     h.db.assets.put({ ...a, animated: undefined, durationMs: undefined })
     await serve(`studio-asset://${a.id}`)
     expect(h.db.assets.get(a.id)).toMatchObject({ animated: true, durationMs: 3000 })
+  })
+
+  it('from before 1.14.0: its first thumbnail is a still one, and says so from then on', async () => {
+    h = await chatHarness('svg-older')
+    answer = async () => ({ state: 'ok', png: PICTURE })
+    const { t, made } = thumbs()
+    const old = async (svg: string): Promise<string> => {
+      const a = await saveSvg(svg)
+      h.db.assets.put({ ...a, animated: undefined, durationMs: undefined, svgDrawn: undefined })
+      return a.id
+    }
+    const gallery = new GalleryService({ db: h.db })
+    const card = (id: string): GalleryCard => gallery.query({}).cards.find((c) => c.id === id)!
+    const moves = await old(MOVES)
+    const still = await old(CIRCLE)
+    // Neither is known yet: the gallery asks for the still one, never the SVG.
+    for (const id of [moves, still]) expect(thumbSrc(card(id), 256)).toMatch(/thumb-256/)
+    expect(await t.get(moves, 256)).toMatch(/\.webp$/)
+    expect(made).toEqual([{ bytes: PICTURE, mime: 'image/png' }])
+    expect(await t.get(still, 256)).toBeNull()
+    // Each tried once, and recorded.
+    expect(tried).toHaveLength(2)
+    expect(h.db.assets.get(moves)).toMatchObject({ animated: true, svgDrawn: { ok: true } })
+    expect(card(moves)).toMatchObject({ animated: true })
+    expect(thumbSrc(card(moves), 256)).toMatch(/thumb-256/)
+    // Known not to move: drawn live, sharp.
+    expect(thumbSrc(card(still), 256)).toBe(`studio-asset://${still}`)
+    expect(await t.get(still, 256)).toBeNull()
+    expect(tried).toHaveLength(2)
+    // Asked for as a thumbnail with no still one made: never served moving.
+    expect((await serve(`studio-asset://${moves}/thumb-256`)).status).toBe(404)
+    expect((await serve(`studio-asset://${still}/thumb-256`)).status).toBe(200)
+    expect((await serve(`studio-asset://${moves}`)).status).toBe(200)
   })
 
   it('has a still thumbnail, its first frame; another SVG none; a heavy one none', async () => {

@@ -196,6 +196,50 @@ describe('a code drawing’s card', () => {
     })
   })
 
+  it('one from before 1.14.0 shows its still picture until it’s known to move, then can be played', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    await inChat({ codeDrawing: 'unchecked' }, async (page) => {
+      const card = page.locator('[data-message-id="m-a9"] [data-image-card="done"]')
+      // No picture is served here: the viewer isn't told that it failed.
+      await page.evaluate(() => {
+        type Heard = { target: { tagName?: string }; stopImmediatePropagation(): void }
+        const w = globalThis as unknown as {
+          addEventListener(type: string, on: (e: Heard) => void, capture: boolean): void
+        }
+        w.addEventListener(
+          'error',
+          (e) => e.target.tagName === 'IMG' && e.stopImmediatePropagation(),
+          true
+        )
+      })
+      // Full size (the viewer): the still one too, never the SVG itself.
+      await card.hover()
+      await card.getByRole('button', { name: 'Open full size' }).last().click()
+      const viewer = page.getByRole('dialog')
+      const big = viewer.locator('img[alt="Draw a sunny beach"]')
+      expect(await big.getAttribute('src')).toMatch(/draw-1\/thumb-512$/)
+      expect(await viewer.locator('[data-anim-toggle]').count()).toBe(0)
+      // Its picture came, and it was checked on the way: it moves.
+      await page.evaluate(() => {
+        ;(globalThis as unknown as { stub: { drawChecked?: boolean } }).stub.drawChecked = true
+      })
+      await big.dispatchEvent('load')
+      await expect
+        .poll(() => viewer.locator('img[data-anim]').getAttribute('data-anim'))
+        .toBe('paused')
+      await page.keyboard.press('Escape')
+      const img = card.locator('img').first()
+      expect(await img.getAttribute('src')).toMatch(/draw-1\/thumb-512$/)
+      expect(await card.locator('[data-anim-toggle]').count()).toBe(0)
+      await img.dispatchEvent('load')
+      await expect
+        .poll(() => card.locator('[data-anim-toggle]').getAttribute('data-anim-toggle'))
+        .toBe('paused')
+    })
+  })
+
   it('too complex to preview: says so, with View code and Show in folder', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     await inChat({ codeDrawing: 'heavy' }, async (page) => {

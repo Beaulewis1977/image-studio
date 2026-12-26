@@ -690,7 +690,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     posterOf: (id) => convert.posterOf(id),
     asset: (id) => db.assets.get(id),
     assets: () => db.assets.list(),
-    svgStill: (bytes) => svgShow.still(bytes),
+    svgStill: (id, bytes) => svgShow.still(id, bytes),
     render: thumbWorker.render,
     readFile: async (p) => new Uint8Array(await readFile(p)),
     onFileState: (id, s) => gallery.setFileState(id, s)

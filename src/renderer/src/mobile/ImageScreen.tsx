@@ -23,7 +23,7 @@ import { modelLabel, useCatalog } from '@/lib/models'
 import { openSession } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { AnimatedMedia, PlayToggle } from '@/components/media/AnimatedMedia'
-import { isMoving, usePlayback } from '@/lib/playback'
+import { isMoving, unchecked, usePlayback } from '@/lib/playback'
 import { isLargeImage, largeSize } from '@shared/edits'
 import { RenameImageDialog } from '@/components/gallery/FileDialogs'
 import { TagEditor } from '@/components/gallery/Labels'
@@ -117,6 +117,8 @@ export function ImageScreen({
             <img
               src={imageUrl(id, 'thumb-512')}
               alt={prompt || 'Image'}
+              // Checked as its picture was made: does it move (its Play button)?
+              onLoad={() => unchecked(a) && load()}
               className="max-h-[60dvh] w-full object-contain"
               {...(large ? { 'data-shown-smaller': true } : {})}
             />

@@ -12,6 +12,7 @@ import { isLargeImage } from '@shared/edits'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
 import { imageUrl } from '@/lib/image-url'
+import { unchecked } from '@/lib/playback'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -116,7 +117,7 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
         // pane (fitted, its shape kept), so the preview fills it the same way
         // and lines up with the other images, side by side and in Swipe (the
         // real-data check found it drawn at the preview's own 512 px).
-        src={isLargeImage(a) ? imageUrl(a.id, 'thumb-512') : assetUrl(a.id)}
+        src={isLargeImage(a) || unchecked(a) ? imageUrl(a.id, 'thumb-512') : assetUrl(a.id)}
         alt={a.name}
         draggable={false}
         className={cn(
