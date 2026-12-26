@@ -16,7 +16,7 @@
 // The file is rewritten compactly (atomically) when it grows large.
 
 import { join } from 'node:path'
-import { dropWorkingNotes, type Message } from '@shared/chat'
+import { dropWorkingNotes, SVG_TOOLS, type Message } from '@shared/chat'
 import { log } from '../core/logger'
 import { appendNdjson, readNdjson, writeNdjson } from '../core/ndjson'
 import type { ChatState } from '../providers/types'
@@ -43,6 +43,19 @@ function isMessage(m: unknown): m is Message {
     typeof (m as Message).id === 'string' &&
     ((m as Message).role === 'user' || (m as Message).role === 'assistant')
   )
+}
+
+/**
+ * A provider's note as it may be kept for the next message, or null (1.14.0):
+ * one that holds a call to a tool that writes SVGs (Gemini's: Animate SVG,
+ * draw_svg, edit_svg) would send the whole code again with every later
+ * message, billed but not in the estimate. Never saved, and dropped when an
+ * older chat (1.13.0 and before) is opened: the app's own copy goes instead.
+ */
+export function noteToKeep(s: ChatState | null): ChatState | null {
+  if (!s) return null
+  const data = JSON.stringify(s.data ?? {})
+  return SVG_TOOLS.some((n) => data.includes(`"name":${JSON.stringify(n)}`)) ? null : s
 }
 
 /** Fold the file's rows into messages and state. */
@@ -129,7 +142,7 @@ export class SessionLog {
     const { rows, bytes } = await readNdjson<Row>(path)
     const folded = foldRows(rows)
     l.messages = folded.messages
-    l.state = folded.state
+    l.state = noteToKeep(folded.state)
     l.bytes = bytes
     const now = Date.now()
     for (const m of l.messages.values()) {
@@ -179,8 +192,8 @@ export class SessionLog {
   }
 
   setState(s: ChatState | null): void {
-    this.state = s
-    this.queue({ t: 'state', s }, true)
+    this.state = noteToKeep(s)
+    this.queue({ t: 'state', s: this.state }, true)
   }
 
   private queue(row: Row, sync: boolean): void {

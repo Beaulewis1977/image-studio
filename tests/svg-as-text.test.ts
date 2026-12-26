@@ -3,9 +3,11 @@
 // SVG leaves no provider note, so its whole code isn't sent (and billed)
 // again with every later message. Fake servers only.
 
+import { appendFile, readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Message } from '../src/shared/chat'
 import type { ContextImage, ContextItem } from '../src/main/providers/types'
+import { messagesPath } from '../src/main/chat/session-log'
 import { toMessages } from '../src/main/providers/compat/chat'
 import { toInput } from '../src/main/providers/openai/responses'
 import { mediaTools } from '../src/main/tools/media-tools'
@@ -85,6 +87,53 @@ describe('an SVG a reply made', () => {
       expect(text).not.toMatch(/"function_call"|"tool_use"/)
     }
   )
+
+  it('a note saved before 1.14.0 with an SVG’s code in it isn’t sent again, now or later (Gemini)', async () => {
+    for (const name of ['animate_svg', 'draw_svg', 'edit_svg']) {
+      h = await chatHarness(`svg-old-note-${name}`, {}, { tools })
+      const s = h.chat.createSession()
+      const chatModel = GEMINI_CHAT
+      await h.chat.send(s.id, h.draft('Move it', { chatModel, mode: 'general' }))
+      const a = reply(await h.idle(s.id))
+      await h.chat.flush()
+      // As 1.13.0 left it: its reply's steps, the call with the whole code included.
+      const steps = [
+        { type: 'thought', signature: 'c2lnbmF0dXJlLWZha2UtZ2VtaW5p' },
+        { type: 'function_call', id: 'c1', name, arguments: { svg: MOVING, name: 'Sun' } },
+        {
+          type: 'function_result',
+          name,
+          call_id: 'c1',
+          result: [{ type: 'text', text: 'Saved.' }]
+        },
+        { type: 'model_output', content: [{ type: 'text', text: a.text }] }
+      ]
+      const file = messagesPath(h.dataDir, s.id)
+      const state = {
+        provider: chatModel.provider,
+        model: chatModel.model,
+        lastKey: a.id,
+        count: 2,
+        at: 1,
+        data: { steps: { [a.id]: steps } },
+        keepAfterTools: true
+      }
+      await appendFile(file, `${JSON.stringify({ t: 'state', s: state })}\n`)
+      await h.restart()
+      for (const text of ['Thanks', 'And you?']) {
+        await h.chat.send(s.id, h.draft(text, { chatModel, mode: 'general' }))
+        expect(reply(await h.idle(s.id)).status).toBe('done')
+      }
+      const later = JSON.stringify(h.gemini.bodies.slice(-2))
+      expect(later).toMatch(/And you\?/)
+      expect(later).not.toMatch(/sun-marker|function_call/)
+      await h.chat.flush()
+      const last = (await readFile(file, 'utf8')).trim().split('\n')
+      expect(last.filter((l) => l.includes('sun-marker'))).toHaveLength(1)
+      await h.close()
+      h = undefined
+    }
+  })
 
   it('in a tool’s result too (OpenAI), and with a custom endpoint that sees images', async () => {
     const items: ContextItem[] = [

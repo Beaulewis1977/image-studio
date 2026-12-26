@@ -40,7 +40,6 @@ import {
   ANIMATE_WHILE_DRAWING,
   DRAW_OUTPUT_TOKENS,
   drawsCode,
-  SVG_TOOLS,
   dropWorkingNotes,
   layerOptions,
   mergeOverrides,
@@ -4376,10 +4375,8 @@ export class ChatService {
     // only, never again with later messages (Gemini's note would carry its
     // function_result text), and the app's copy never holds it (a line says
     // what was read, in its place).
-    // One that wrote an SVG (1.14.0) likewise: the note would send its whole
-    // code again with every later message, billed but not in the estimate.
-    const whole = rt.log.get(asstId)
-    const fresh = filesSent(whole).length > 0 || wroteSvg(whole)
+    // One that wrote an SVG leaves none either (1.14.0, noteToKeep).
+    const fresh = filesSent(rt.log.get(asstId)).length > 0
     const note = lastOutcome?.state
     if (!fresh && note?.keepAfterTools)
       rt.log.setState({ ...note, lastKey: asstId, count: note.count + 1 })
@@ -6194,11 +6191,6 @@ export function filesSent(m: Message | undefined): (ReplyTool & { file: FileCard
   return (m?.items ?? []).filter(
     (i): i is ReplyTool & { file: FileCardInfo } => i.type === 'tool' && !!i.file?.sent
   )
-}
-
-/** The reply called a tool with a whole SVG in its arguments (1.14.0). */
-function wroteSvg(m: Message | undefined): boolean {
-  return (m?.items ?? []).some((i) => i.type === 'tool' && SVG_TOOLS.includes(i.name))
 }
 
 /**
