@@ -495,6 +495,64 @@ describe('changing a drawing', () => {
     expect(posts()).toHaveLength(sent)
   })
 
+  it('the drawing is decided once: a Retry asks about, and sends, the one it was sent for', async () => {
+    await start('edit-retry')
+    const { sid, asset: large } = await beach(
+      OPENAI_CHAT,
+      BEACH.replace('</svg>', `<desc>${'word '.repeat(16_000)}large-one</desc></svg>`)
+    )
+    // An edit of the large drawing, stopped before it's sent.
+    const hold = h.holdKey('openai')
+    await h.chat.send(sid, drawing('Make the sun bigger'))
+    await hold.reached
+    const stopping = h.chat.stop(sid)
+    hold.release()
+    await stopping
+    const stopped = reply(await h.idle(sid))
+    expect(stopped.status).toBe('stopped')
+    // Then a small one is drawn.
+    await h.chat.send(sid, drawing(call(0, 'draw_svg', { name: 'Small', svg: BEACH })))
+    await h.idle(sid)
+    expect(newest().name).toBe('Small')
+    // Over your limit with the large one, not with the small one.
+    const now = await h.chat.estimate(sid, drawing('Make the sun bigger'))
+    h.settings.spending = { ...h.settings.spending, askAboveUsd: now.cost.usd * 1.05 }
+    const sent = posts().length
+    await h.chat.retry(sid, stopped.id)
+    const card = (await h.messages(sid)).find((m) => m.id === stopped.id)!.confirm!
+    expect(card.reason).toBe('over-limit')
+    expect(posts()).toHaveLength(sent)
+    await h.chat.confirmRetry(sid, stopped.id, true, undefined, card.card)
+    const again = reply(await h.idle(sid))
+    expect(posts()).toHaveLength(sent + 1)
+    expect(lastRequest()).toMatch(/The current drawing, img_1\]/)
+    const job = h.jobs.forMessage(again.id).find((j) => j.op === 'chat')!
+    expect((await h.messages(sid)).find((m) => m.id === stopped.replyTo)!.drawing).toBe(large.id)
+    // What was OK'd is what was held.
+    expect(job.hold! / card.estimateUsd).toBeGreaterThan(0.97)
+    expect(job.hold! / card.estimateUsd).toBeLessThan(1.03)
+  })
+
+  it('a change queued behind a drawing changes that drawing, and waits for your OK with it', async () => {
+    await start('edit-queued')
+    const s = h.chat.createSession()
+    const hold = h.holdKey('openai')
+    await h.chat.send(s.id, drawing(call(0, 'draw_svg', { name: 'Beach', svg: BEACH })))
+    await hold.reached
+    await h.chat.send(
+      s.id,
+      drawing(`Then this\n${call(0, 'edit_svg', edits(['r="30"', 'r="60"']))}`)
+    )
+    // Not decided while it waits its turn.
+    expect((await h.messages(s.id)).at(-1)!.drawing).toBeUndefined()
+    hold.release()
+    await h.idle(s.id)
+    const [first] = saved().filter((a) => a.name === 'Beach')
+    expect(newest()).toMatchObject({ name: 'Bigger sun', parentId: first.id })
+    const asked = (await h.messages(s.id)).find((m) => m.text.startsWith('Then this'))!
+    expect(asked.drawing).toBe(first.id)
+  })
+
   it('an SVG you attached is never the drawing to change, and its code is never sent', async () => {
     await start('edit-attached')
     const secret = BEACH.replace('</svg>', '<desc>private-note</desc></svg>')

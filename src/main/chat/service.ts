@@ -304,6 +304,9 @@ function nameAndSent(
   return { ...(given ? { name: given.value } : {}), sent: sentFor(given) }
 }
 
+/** A draft with what the app decided when its message was sent (never set by the window). */
+type SentDraft = Draft & Pick<Message, 'drawing'>
+
 /**
  * A message as the draft it was sent as, for its estimate when it's actually
  * sent (the queue) or sent again (Retry): the same estimate as the composer's,
@@ -311,7 +314,7 @@ function nameAndSent(
  * count (Phase 14b); "Animate SVG" too. Queued, its files aren't in the chat's
  * files yet, so they're its own (Phase 11).
  */
-function draftOf(m: Message): Draft {
+function draftOf(m: Message): SentDraft {
   const queued = m.status === 'queued' || m.status === 'waiting'
   return {
     ...m.send!,
@@ -321,7 +324,8 @@ function draftOf(m: Message): Draft {
     ...(m.helperLayer ? { helperLayer: m.helperLayer } : {}),
     ...(queued && m.files?.length ? { files: m.files.map((f) => f.assetId) } : {}),
     ...(m.animate ? { animate: m.animate } : {}),
-    ...(m.drawFrom ? { drawFrom: m.drawFrom } : {})
+    ...(m.drawFrom ? { drawFrom: m.drawFrom } : {}),
+    ...(m.drawing !== undefined ? { drawing: m.drawing } : {})
   }
 }
 
@@ -1609,7 +1613,7 @@ export class ChatService {
    */
   private async estimateFor(
     sid: string | null,
-    draft: Draft,
+    draft: SentDraft,
     origin?: RequestOrigin,
     /** The queue and Retry: also the request's fingerprint, for its card (1.10.2). */
     withBinds = false
@@ -1623,7 +1627,7 @@ export class ChatService {
 
   private async estimateNow(
     sid: string | null,
-    draft: Draft,
+    draft: SentDraft,
     origin?: RequestOrigin,
     withBinds = false
   ): Promise<Estimate & { limits: string; binds?: string }> {
@@ -2498,6 +2502,9 @@ export class ChatService {
           (a, b) =>
             Number(!!b.steer) - Number(!!a.steer) || (a.queueOrder ?? 0) - (b.queueOrder ?? 0)
         )
+    // Its turn: the drawing it changes is decided now, and saved with it.
+    const first = queue()[0]
+    if (first?.status === 'queued') this.decideDrawing(rt, first)
     const read = queue()
     const next = read[0]
     if (!next) return
@@ -2580,8 +2587,9 @@ export class ChatService {
     if (rt.live) throw new Error('Wait for the reply under way, or stop it first.')
     const a = rt.log.get(assistantId)
     if (!a || a.role !== 'assistant') throw new Error('That reply isn’t in this chat.')
-    const user = a.replyTo ? rt.log.get(a.replyTo) : undefined
-    if (!user?.send) throw new Error('The message it answered isn’t there any more.')
+    const asked = a.replyTo ? rt.log.get(a.replyTo) : undefined
+    if (!asked?.send) throw new Error('The message it answered isn’t there any more.')
+    const user = this.decideDrawing(rt, asked)
     // Only a reply that stopped, failed or was interrupted can be retried: a
     // late second Retry (after the first finished it) never sends anything.
     if (a.status !== 'failed' && a.status !== 'interrupted' && a.status !== 'stopped')
@@ -3093,40 +3101,70 @@ export class ChatService {
     return { svg: safe.svg }
   }
 
+  /** The SVGs this chat's replies made, in order (never one you attached). */
+  private svgsMade(messages: Message[]): string[] {
+    return messages
+      .flatMap((x) => x.items ?? [])
+      .flatMap((i) => (i.type === 'image' && i.status === 'done' && i.assetId ? [i.assetId] : []))
+      .filter((id) => /svg/i.test(this.d.db.assets.get(id)?.mime ?? ''))
+  }
+
+  /** The newest one the chat model drew as a code drawing (draw_svg, edit_svg), or null. */
+  private newestDrawing(messages: Message[]): string | null {
+    const drawn = (id: string): boolean => {
+      const by = this.d.db.assets.get(id)?.tool?.name
+      return by === DRAW_SVG || by === EDIT_SVG
+    }
+    return this.svgsMade(messages).filter(drawn).at(-1) ?? null
+  }
+
   /**
-   * The drawing a code drawing changes (1.14.0): the one you picked with
-   * "Change this drawing…", else the newest one the chat model drew here
-   * (draw_svg, edit_svg). Only ever an image a reply in this chat made: never
-   * one you attached, whose code you didn't ask to send (its PNG copy goes,
-   * with your OK). Its cleaned code goes with the message. `problem`: why it
+   * A code drawing's message with the drawing it changes, decided once and
+   * saved with it (`Message.drawing`; round 2 of the review): the one you
+   * picked, else the newest one when its turn came. Called before a message's
+   * first estimate as it leaves the queue (a drawing the reply before it made
+   * counts), and by Retry, which finds it decided already.
+   */
+  private decideDrawing(rt: Runtime, m: Message): Message {
+    if (!m.send || !drawsCode(m.send) || m.drawing !== undefined) return m
+    const all = rt.log.list()
+    const waits = m.status === 'queued' || m.status === 'waiting'
+    // (One sent by a draft of 1.14.0, undecided: what was there before it.)
+    const before = waits
+      ? all
+      : all.slice(
+          0,
+          all.findIndex((x) => x.id === m.id)
+        )
+    const next = { ...m, drawing: m.drawFrom ?? this.newestDrawing(before) }
+    rt.log.put(next)
+    return next
+  }
+
+  /**
+   * The drawing a code drawing changes (1.14.0), with its cleaned code for the
+   * message: the one decided when it was sent; for a draft not sent yet, the
+   * one you picked with "Change this drawing…", else the newest. Only ever an
+   * image a reply in this chat made: never one you attached, whose code you
+   * didn't ask to send (its PNG copy goes, with your OK). `problem`: why it
    * can't be sent; `stop`: you picked it, so nothing is sent without it.
    */
   private async drawSource(
     messages: Message[],
-    m: Pick<Message, 'drawFrom'> & { id?: string }
+    m: Pick<Message, 'drawFrom' | 'drawing'> & { id?: string }
   ): Promise<{
     source?: NonNullable<TurnInfo['drawFrom']>
     problem?: string
     handle?: string
     stop?: boolean
   }> {
-    // Only what was in the chat before it (a message being worked out isn't there yet).
-    const at = m.id ? messages.findIndex((x) => x.id === m.id) : -1
-    const list = at >= 0 ? messages.slice(0, at) : messages
-    const made = list
-      .flatMap((x) => x.items ?? [])
-      .flatMap((i) => (i.type === 'image' && i.status === 'done' && i.assetId ? [i.assetId] : []))
-      .filter((id) => {
-        const a = this.d.db.assets.get(id)
-        return m.drawFrom
-          ? id === m.drawFrom && /svg/i.test(a?.mime ?? '')
-          : a?.tool?.name === DRAW_SVG || a?.tool?.name === EDIT_SVG
-      })
-    const assetId = made.at(-1)
+    const assetId =
+      m.drawing !== undefined ? m.drawing : (m.drawFrom ?? this.newestDrawing(messages))
+    if (!assetId) return {}
     const stop = !!m.drawFrom
-    if (!assetId)
-      return stop ? { stop, problem: 'The drawing to change isn’t in this chat any more.' } : {}
     const handle = imageHandles(messages, m.id).get(assetId) ?? 'img'
+    if (!this.svgsMade(messages).includes(assetId))
+      return { stop, handle, problem: 'The drawing to change isn’t in this chat any more.' }
     const r = await this.svgSource(assetId, 'change')
     if ('problem' in r) return { problem: r.problem, handle, stop }
     const name = this.d.db.assets.get(assetId)?.name ?? 'Drawing'

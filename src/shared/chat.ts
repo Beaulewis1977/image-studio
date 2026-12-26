@@ -386,6 +386,12 @@ export interface Message {
   animate?: AnimateRequest
   /** A code drawing: the drawing you picked to change (1.14.0). */
   drawFrom?: string
+  /**
+   * A code drawing: the drawing it changes (null: none), decided once, as its
+   * turn in the queue comes (1.14.0). Its estimate, gate, OK, run and every
+   * Retry use this one, whatever is drawn after it.
+   */
+  drawing?: string | null
   /** User messages: the Name box (Phase 14a). */
   fileName?: string
   /** Sent with "Write the prompt" (Phase 14b); on its reply too (shown as a Prompt card). */
