@@ -19,8 +19,8 @@ dependencies.
 - **Changes keep the rest.** The current drawing's code goes with your message,
   and the chat model replaces only the parts it changes. Each change is a new
   image with the earlier one in Versions; the original never changes. The
-  current drawing is the newest one in the chat, or the one you pick with
-  **Change this drawing…** on its card.
+  current drawing is the newest one drawn this way in the chat, or the one you
+  pick with **Change this drawing…** on its card; never an SVG you attached.
 - **Animations** with CSS or SMIL, with Pause and Play on the card. They start
   paused with reduce motion on, are still in the gallery, and the Animated
   filter finds them.
@@ -50,8 +50,12 @@ dependencies.
   cleaning and could hang the window. Any other SVG is kept exactly as it is
   and shows **Too complex to preview**, with View code and Show in folder. This
   covers new drawings, Animate SVG, SVGs from OpenAI's image API and every SVG
-  already in your library.
-- Animate SVG refuses an animation that's too complex, and says why.
+  already in your library. To attach an SVG or paint on it, the app's window
+  gets a PNG the hidden window drew, never the SVG.
+- Animate SVG refuses an animation that's too complex, or that a browser can't
+  read, and says why.
+- **Animate** isn't available while Create is Code drawing: ask the drawing to
+  move instead.
 - "Regenerate", masks, variations and "Remove background" aren't offered for
   drawings the chat model wrote: no image model made them.
 
@@ -61,7 +65,16 @@ dependencies.
   a type none of them documents. It goes as a line that describes it now, and
   Claude no longer says it's "over Claude's limits".
 - **Gemini got a whole animated SVG again with every later message**, billed but
-  not in the estimate. It's sent once now.
+  not in the estimate. It's sent once now, in chats from before this version
+  too.
+- **Animate SVG put the SVG's code in the app's own instructions.** It goes with
+  your message now, marked as data.
+- **An older animated SVG could play with reduce motion on** the first time it
+  was shown. Its still picture shows until the app knows whether it moves.
+- **A conversion of an SVG with a size but no `viewBox`** was mostly empty at a
+  larger size.
+- **With a PDF in the chat, Animate SVG was counted at the model's longest
+  reply**, not at the limit that's sent.
 - **Claude's long answers to a tool arrive as they're written.** Minutes of
   writing an SVG looked like silence, which the app ends at 290 seconds.
 
@@ -70,6 +83,8 @@ dependencies.
 - A drawing that needs more than 32,000 tokens or 100 KB is cut off or refused.
   What was used is charged, and nothing is saved. A high reasoning effort uses
   part of the same limit.
+- One drawing per message: a second one in the same answer is refused. A refused
+  drawing, or a change that doesn't fit the code, needs a new message.
 - A code drawing is SVG only: no JavaScript or canvas, no embedded pictures, no
   outside fonts. Letters use the fonts of the device that shows them, so text
   can look different on the phone, in another app or in print.
@@ -82,7 +97,8 @@ dependencies.
   by hand or bring in your own SVG.
 - An SVG is tried when it's first shown, so an older one can take a moment. The
   count is on the safe side: a rare SVG that would draw fine can be called too
-  complex.
+  complex (one with more than 50,000 elements, over 256 KB of CSS, or a pattern
+  that fills the group it's written in, say).
 - An SVG that's too complex can still be converted or saved for print; that
   runs in the hidden window and stops if it takes too long.
 - Save for print doesn't take animated SVGs.
@@ -94,10 +110,11 @@ dependencies.
 
 - `src/main/media/svg-limits.ts` counts what an SVG draws, copies included,
   without drawing it: at most 50,000 elements, 2,000,000 points and letters,
-  64 levels and 500 SMIL animations. Measured with Electron 45: 34,000
-  elements took 0.3 s, 340,000 took 3.3 s, and a million copies weren't drawn
-  after 25 s. `src/main/media/svg-show.ts` keeps what the test draw (10 s at
-  most) found on the image's record.
+  64 levels, 500 SMIL animations and 256 KB of CSS. Measured with Electron 45:
+  34,000 elements took 0.3 s, 340,000 took 3.3 s, and a million copies weren't
+  drawn after 25 s. The count itself takes under 0.2 s on a 20 MB file.
+  `src/main/media/svg-show.ts` keeps what the test draw (10 s at most) found on
+  the image's record.
 - `src/main/tools/draw-tools.ts` has `draw_svg` and `edit_svg`. Every result is
   cleaned and checked whole, and a drawing's code goes to the model as marked
   data.
