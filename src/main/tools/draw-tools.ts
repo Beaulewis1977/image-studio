@@ -57,10 +57,17 @@ export function drawGuidance(from?: Source, unread?: string): string {
   ].join('\n')
 }
 
-/** The current drawing's code, as it goes with the user's message: marked as data. */
-export function currentDrawing(from: Source): string {
-  return `[The current drawing, ${from.handle}]\n${dataBlock(from.handle, from.svg, tagFor(from.svg))}`
-}
+/** An SVG's code as it goes with the user's message: between markers that say it's data. */
+const asData = (title: string, name: string, svg: string): string =>
+  `[${title}]\n${dataBlock(name, svg, tagFor(svg))}`
+
+/** The current drawing's code, as it goes with the user's message. */
+export const currentDrawing = (from: Source): string =>
+  asData(`The current drawing, ${from.handle}`, from.handle, from.svg)
+
+/** The SVG to animate ("Animate SVG"), as it goes with the user's message: the same way. */
+export const svgToAnimate = (svg: string): string =>
+  asData('The SVG to animate', 'the SVG to animate', svg)
 
 interface Drawing {
   svg: string
