@@ -11,6 +11,7 @@ import type { Draft, Message, ReplyImage, ReplyTool } from '../src/shared/chat'
 import { DRAW_MAX_SVG_BYTES } from '../src/shared/chat'
 import type { JobRecord } from '../src/main/chat/jobs'
 import { messagesPath } from '../src/main/chat/session-log'
+import { encodePng } from '../src/main/fixtures/png'
 import { SvgShow } from '../src/main/media/svg-show'
 import type { TestDraw } from '../src/main/media/svg-tiles'
 import { applyEdits, drawTools } from '../src/main/tools/draw-tools'
@@ -492,6 +493,63 @@ describe('changing a drawing', () => {
       /isn’t in this chat/
     )
     expect(posts()).toHaveLength(sent)
+  })
+
+  it('an SVG you attached is never the drawing to change, and its code is never sent', async () => {
+    await start('edit-attached')
+    const secret = BEACH.replace('</svg>', '<desc>private-note</desc></svg>')
+    const other = await h.images.save({
+      bytes: new TextEncoder().encode(secret),
+      mime: 'image/svg+xml',
+      sessionId: null,
+      messageId: null,
+      n: 1,
+      prompt: 'p',
+      // Drawn by a chat model too, in another chat.
+      tool: { name: 'draw_svg', source: { kind: 'app' }, callId: 'c' }
+    })
+    // The PNG copy you OK'd is what goes.
+    const png = encodePng(400, 300, () => [9, 9, 9, 255])
+    const copy = await h.uploads.addCopy(other.id, png, ['png'])
+    const attachments = [
+      { assetId: other.id, sendAssetId: copy.asset.id, role: 'reference' as const }
+    ]
+    // Nothing drawn in this chat yet: there's no drawing to change.
+    const s = h.chat.createSession()
+    await h.chat.send(s.id, drawing('Like this one', { attachments }))
+    await h.idle(s.id)
+    expect((posts().at(-1)!.tools as Json[]).map((t) => t.name)).toEqual(['draw_svg'])
+    expect(lastRequest()).toMatch(/input_image/)
+    // With one: it's the one that changes, whatever is attached after it.
+    const { sid, asset } = await beach()
+    const d = drawing(call(0, 'edit_svg', edits(['r="30"', 'r="60"'])), { attachments })
+    await h.chat.send(sid, d)
+    expect(reply(await h.idle(sid)).status).toBe('done')
+    expect(lastRequest()).toMatch(/The current drawing, img_1\]/)
+    expect(newest()).toMatchObject({ name: 'Bigger sun', parentId: asset.id })
+    // Not by picking it either.
+    await expect(h.chat.send(sid, { ...d, drawFrom: other.id })).rejects.toThrow(
+      /isn’t in this chat/
+    )
+    expect(JSON.stringify(posts())).not.toMatch(/private-note/)
+  })
+
+  it('an SVG an image model or Animate made is changed only when you pick it', async () => {
+    await start('edit-others')
+    const s = h.chat.createSession()
+    const moving = BEACH.replace('/></svg>', '><animate attributeName="r" to="9"/></circle></svg>')
+    await h.chat.send(s.id, {
+      ...h.draft(call(0, 'animate_svg', { name: 'Waves', svg: moving })),
+      animate: { sourceId: null }
+    })
+    await h.idle(s.id)
+    const [waves] = saved()
+    await h.chat.send(s.id, drawing('Hello'))
+    await h.idle(s.id)
+    expect(lastRequest()).not.toMatch(/The current drawing/)
+    await h.chat.send(s.id, drawing('Hello', { drawFrom: waves.id }))
+    await h.idle(s.id)
+    expect(lastRequest()).toMatch(/The current drawing, img_1\]/)
   })
 
   it('words inside a drawing stay data: only the two drawing tools are there to call', async () => {

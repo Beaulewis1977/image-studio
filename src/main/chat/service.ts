@@ -179,7 +179,7 @@ import {
 } from './paid-work'
 import { finished, type Live, type Runtime } from './runtime'
 import { clipOptions, EDIT_IMAGE, imageTools, toolGuidance } from '../tools/image-tools'
-import { currentDrawing, drawGuidance, svgToAnimate } from '../tools/draw-tools'
+import { currentDrawing, DRAW_SVG, drawGuidance, EDIT_SVG, svgToAnimate } from '../tools/draw-tools'
 import { ANIMATE_SVG } from '../tools/media-tools'
 import { isSvg, sanitizeSvg } from '../media/svg-safe'
 import { isMp4 } from '../media/video-info'
@@ -3094,14 +3094,16 @@ export class ChatService {
   }
 
   /**
-   * The drawing a code drawing changes (1.14.0): the one you picked, else the
-   * newest SVG in the chat before the message. Its cleaned code goes with the
-   * message. `problem`: why it can't be sent; `stop`: you picked it, so
-   * nothing is sent without it.
+   * The drawing a code drawing changes (1.14.0): the one you picked with
+   * "Change this drawing…", else the newest one the chat model drew here
+   * (draw_svg, edit_svg). Only ever an image a reply in this chat made: never
+   * one you attached, whose code you didn't ask to send (its PNG copy goes,
+   * with your OK). Its cleaned code goes with the message. `problem`: why it
+   * can't be sent; `stop`: you picked it, so nothing is sent without it.
    */
   private async drawSource(
     messages: Message[],
-    m: Pick<Message, 'attachments' | 'drawFrom'> & { id?: string }
+    m: Pick<Message, 'drawFrom'> & { id?: string }
   ): Promise<{
     source?: NonNullable<TurnInfo['drawFrom']>
     problem?: string
@@ -3110,17 +3112,21 @@ export class ChatService {
   }> {
     // Only what was in the chat before it (a message being worked out isn't there yet).
     const at = m.id ? messages.findIndex((x) => x.id === m.id) : -1
-    const draft = { id: '(draft)', role: 'user', status: 'queued', attachments: m.attachments }
-    const [list, upTo] =
-      at >= 0 ? [messages.slice(0, at + 1), m.id!] : [[...messages, draft as Message], draft.id]
-    const svgs = [...imageHandles(list, upTo)].filter(([id]) =>
-      /svg/i.test(this.d.db.assets.get(id)?.mime ?? '')
-    )
-    const found = m.drawFrom ? svgs.find(([id]) => id === m.drawFrom) : svgs.at(-1)
+    const list = at >= 0 ? messages.slice(0, at) : messages
+    const made = list
+      .flatMap((x) => x.items ?? [])
+      .flatMap((i) => (i.type === 'image' && i.status === 'done' && i.assetId ? [i.assetId] : []))
+      .filter((id) => {
+        const a = this.d.db.assets.get(id)
+        return m.drawFrom
+          ? id === m.drawFrom && /svg/i.test(a?.mime ?? '')
+          : a?.tool?.name === DRAW_SVG || a?.tool?.name === EDIT_SVG
+      })
+    const assetId = made.at(-1)
     const stop = !!m.drawFrom
-    if (!found)
+    if (!assetId)
       return stop ? { stop, problem: 'The drawing to change isn’t in this chat any more.' } : {}
-    const [assetId, handle] = found
+    const handle = imageHandles(messages, m.id).get(assetId) ?? 'img'
     const r = await this.svgSource(assetId, 'change')
     if ('problem' in r) return { problem: r.problem, handle, stop }
     const name = this.d.db.assets.get(assetId)?.name ?? 'Drawing'
