@@ -25,7 +25,7 @@ export const SVG_LIMITS = {
   points: 2_000_000,
   /** Levels: elements in elements, copies followed. */
   depth: 64,
-  /** SMIL animation elements. */
+  /** SMIL animation elements, every copy counted. */
   animations: 500,
   /** Characters of CSS in <style> elements. */
   css: 256 * 1024
@@ -42,6 +42,7 @@ interface Ref {
 interface Size {
   drawn: number
   points: number
+  animations: number
   depth: number
 }
 
@@ -61,6 +62,8 @@ interface Node extends Source {
   parent: Node | null
   children: Node[]
   points: number
+  /** An animation element: 1. Any other: those another place puts on it (by its id). */
+  animations: number
   classes: string[]
   id?: string
   size?: Size
@@ -97,6 +100,7 @@ const L = SVG_LIMITS
 const DEEP = `it has more than ${L.depth} levels of shapes inside shapes`
 const SHAPES = `it draws more than ${L.drawn.toLocaleString('en-US')} shapes, copies included`
 const POINTS = `it draws more than ${L.points.toLocaleString('en-US')} points, copies included`
+const ANIMATIONS = `it has more than ${L.animations} animations, copies included`
 const CSS_SIZE = `its stylesheet is over ${L.css / 1024} KB`
 const CSS_ODD = 'its stylesheet can’t be read'
 
@@ -215,6 +219,7 @@ function measure(svg: string): void {
     parent,
     children: [],
     points: SHAPE.test(name) ? 2 : 0,
+    animations: ANIMATION.test(name) ? 1 : 0,
     classes: []
   })
   const root = node('', null)
@@ -268,8 +273,9 @@ function measure(svg: string): void {
     const attrs = new Map<string, string>()
     for (const a of m[3].matchAll(/([\w:.-]+)="([^"]*)"/g)) attrs.set(a[1], decode(a[2]))
     const animates = ANIMATION.test(n.name)
-    if (animates && ++animations > L.animations)
-      throw new TooMuch(`it has more than ${L.animations} animations`)
+    if (animates && ++animations > L.animations) throw new TooMuch(ANIMATIONS)
+    // Its own path (animateMotion), or a shape it sets: points either way.
+    const moves = n.name === 'animatemotion'
     const target = (attrs.get('attributeName') ?? '').toLowerCase()
     const hrefs: string[] = []
     for (const [name, v] of attrs) {
@@ -279,7 +285,12 @@ function measure(svg: string): void {
       else if (k === 'style') {
         readCss(v, (text) => refsOf(text, () => n))
         n.points += cssPoints(v)
-      } else if (animates && /^(d|points)$/.test(target) && /^(to|from|by|values)$/.test(k))
+      } else if (moves && k === 'path') n.points += pointsIn(v)
+      else if (
+        animates &&
+        (moves || /^(d|points)$/.test(target)) &&
+        /^(to|from|by|values)$/.test(k)
+      )
         n.points += pointsIn(v)
       else if (v.includes('(')) {
         for (const r of v.matchAll(/url\(\s*["']?#([\w.:-]+)/gi))
@@ -319,6 +330,7 @@ function measure(svg: string): void {
       for (const r of l.refs) n.refs.push(r)
       for (const c of l.classes) n.classes.push(c)
       n.points += l.points
+      n.animations++
     }
   // The stylesheet: each rule's references once, linked from what its selectors are for.
   const keys = new Map<string, Source>()
@@ -353,13 +365,14 @@ function measure(svg: string): void {
   const add = (s: Size, x: Size, times = 1): void => {
     s.drawn += x.drawn * times
     s.points += x.points * times
+    s.animations += x.animations * times
     s.depth = Math.max(s.depth, x.depth)
   }
   /** What the references of one kind add, together: worked out once. */
   const sum = (from: Source, kind: Per, level: number): Size => {
     const had = from.sums[kind]
     if (had) return had
-    const s: Size = { drawn: 0, points: 0, depth: 0 }
+    const s: Size = { drawn: 0, points: 0, animations: 0, depth: 0 }
     for (const p of from.parts) add(s, sum(p, kind, level))
     for (const r of from.refs) {
       const to = r.per === kind ? byId.get(r.id) : undefined
@@ -374,7 +387,7 @@ function measure(svg: string): void {
     if (open.has(n)) throw new TooMuch('a part of it is drawn inside itself')
     if (level > L.depth) throw new TooMuch(DEEP)
     open.add(n)
-    const s: Size = { drawn: 1, points: n.points, depth: 0 }
+    const s: Size = { drawn: 1, points: n.points, animations: n.animations, depth: 0 }
     for (const c of n.children) if (!ONLY_USED.test(c.name)) add(s, sizeOf(c, level + 1))
     add(s, sum(n, 'once', level))
     // A fill, stroke or marker goes to every shape inside, copies too.
@@ -391,6 +404,7 @@ function measure(svg: string): void {
     if (s.depth > L.depth) throw new TooMuch(DEEP)
     if (s.drawn > L.drawn) throw new TooMuch(SHAPES)
     if (s.points > L.points) throw new TooMuch(POINTS)
+    if (s.animations > L.animations) throw new TooMuch(ANIMATIONS)
     return (n.size = s)
   }
   // The svg element is level 1.

@@ -139,6 +139,25 @@ describe('what an SVG draws', () => {
     expect(problem(morph + '<use href="#m"/>'.repeat(500))).toMatch(/points/)
   })
 
+  it('animations count for every copy, and the path something moves along counts too', () => {
+    const spark = `<defs><symbol id="s"><circle r="1"><animate attributeName="r" to="2" dur="1s"/></circle></symbol></defs>`
+    const copies = (n: number): string => spark + '<use href="#s"/>'.repeat(n)
+    expect(problem(copies(500))).toBeNull()
+    expect(problem(copies(501))).toMatch(/500 animations, copies included/)
+    // Copies of copies, and an animation put on a part by its href.
+    expect(
+      problem(
+        `<defs><g id="a"><circle id="c" r="1"/></g><g id="b">${'<use href="#a"/>'.repeat(30)}</g></defs><set href="#c" attributeName="r" to="2"/>${'<use href="#b"/>'.repeat(30)}`
+      )
+    ).toMatch(/500 animations/)
+    const path = `M0 0${'L1 2'.repeat(9_000)}`
+    const along = (attrs: string): string =>
+      `<defs><g id="m"><circle r="1"/><animateMotion ${attrs} dur="2s"/></g></defs>${'<use href="#m"/>'.repeat(300)}`
+    expect(problem(along(`path="${path}"`))).toMatch(/points/)
+    expect(problem(along(`values="${'1,2;'.repeat(9_000)}"`))).toMatch(/points/)
+    expect(problem(along('path="M0 0L9 9"'))).toBeNull()
+  })
+
   it('CSS a browser would read in another way is refused, not guessed at', () => {
     expect(problem('<style>.a{x:(}.b{y:);fill:url(#p)}</style>')).toMatch(
       /stylesheet can’t be read/
