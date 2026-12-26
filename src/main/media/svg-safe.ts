@@ -502,9 +502,19 @@ function rootTag(svg: string): string | null {
   return /<svg\b[^>]*>/i.exec(svg)?.[0] ?? null
 }
 
+/** CSS pixels in each absolute unit an SVG's size can have (96 to the inch). */
+const PX: Record<string, number> = {
+  px: 1,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  pt: 96 / 72,
+  pc: 16
+}
+
 const svgLength = (v: string | undefined): number | null => {
-  const m = v ? /^\s*([\d.]+)\s*(px)?\s*$/i.exec(v) : null
-  const n = m ? Number(m[1]) : NaN
+  const m = v ? /^\s*([\d.]+)\s*(px|in|cm|mm|pt|pc)?\s*$/i.exec(v) : null
+  const n = m ? Number(m[1]) * PX[(m[2] ?? 'px').toLowerCase()] : NaN
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
@@ -541,6 +551,16 @@ export function svgBox(svg: string): { width: number; height: number } | null {
     return { width: vw, height: vh }
   }
   return null
+}
+
+/**
+ * What a render draws an SVG from, at any size (Save for print, a conversion,
+ * the test draw, its pixels): its own exact shape in CSS pixels (1024 × 1024
+ * when it says none, as the app shows it), and its text with a viewBox.
+ */
+export function toRender(svg: string): { svg: string; box: { width: number; height: number } } {
+  const box = svgBox(svg) ?? { width: 1024, height: 1024 }
+  return { svg: withViewBox(svg, box), box }
 }
 
 /**

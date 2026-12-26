@@ -295,3 +295,13 @@ describe('a viewBox for a render', () => {
     )
   })
 })
+
+it('an SVG’s size in inches, millimetres… is its size in CSS pixels', () => {
+  const size = (w: string, h: string) => svgSize(`<svg width="${w}" height="${h}"/>`)
+  expect(size('2in', '3IN')).toEqual({ width: 192, height: 288 })
+  expect(size('2.54cm', '25.4mm')).toEqual({ width: 96, height: 96 })
+  expect(size('72pt', '6pc')).toEqual({ width: 96, height: 96 })
+  expect(size('10px', '20')).toEqual({ width: 10, height: 20 })
+  // Sizes that depend on what's around it aren't its own.
+  for (const v of ['100%', '10em', 'auto']) expect(size(v, '10')).toBeNull()
+})

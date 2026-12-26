@@ -154,6 +154,37 @@ describe('SVG conversions (fake window, fake ffmpeg)', () => {
     expect(await readFile(a.path, 'utf8')).toBe(before)
   })
 
+  it('keeps the SVG’s own shape: in inches with no viewBox, and one not in whole pixels', async () => {
+    c = await convertHarness('7b-svg-shape')
+    const { r, calls } = fakeRenderer()
+    const convert = new ConvertService({
+      dataDir: c.h.dataDir,
+      db: c.h.db,
+      images: c.h.images,
+      ffmpeg: new FfmpegTool({ dataDir: c.h.dataDir, allowDownload: () => () => undefined }),
+      svg: r
+    })
+    for (const tag of ['width="2in" height="3in"', 'viewBox="0 0 2.5 3.5"']) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" ${tag}><rect width="9" height="9"/></svg>`
+      const a = await c.save(new TextEncoder().encode(svg), 'image/svg+xml', 'shape')
+      // One saved before its size was read: nothing on its record.
+      c.h.db.assets.put({ ...c.h.db.assets.get(a.id)!, width: undefined, height: undefined })
+      const job = await convert.convert({
+        kind: 'svg',
+        inputs: [a.id],
+        svg: { width: 1000 },
+        steps: [],
+        output: { format: 'png', plays: 1 }
+      })
+      expect(job.state).toBe('done')
+    }
+    expect(calls.map((x) => [x.width, x.height])).toEqual([
+      [1000, 1500],
+      [1000, 1400]
+    ])
+    expect(calls[0].svg).toMatch(/^<svg viewBox="0 0 192 288"/)
+  })
+
   it('SVG → PNG at any size: no ffmpeg needed; drawn from the cleaned SVG', async () => {
     c = await convertHarness('7b-svg-png')
     const svg = await c.save(new TextEncoder().encode(ANIMATED), 'image/svg+xml', 'a dot')

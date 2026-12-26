@@ -46,7 +46,7 @@ import {
   type Plan,
   type PlanInput
 } from '@shared/recipe-plan'
-import { isSvgMime, sanitizeSvg, svgBox, svgSize, withViewBox } from './svg-safe'
+import { isSvgMime, sanitizeSvg, toRender } from './svg-safe'
 import {
   frameTimes,
   MAX_SVG_PIXELS,
@@ -766,10 +766,11 @@ export class ConvertService {
         // Drawn only from the cleaned SVG (whatever was saved before cleaning).
         const safe = sanitizeSvg(file.bytes)
         if (!safe) throw new Error(`“${a.name}” isn’t an SVG the app can read.`)
-        const own = svgSize(safe.svg) ?? { width: a.width ?? 1024, height: a.height ?? 1024 }
+        // Its own exact shape, as Save for print has it.
+        const { svg, box } = toRender(safe.svg)
         const s = recipe.svg!
         const W = s.width
-        const H = Math.max(1, Math.round((W * own.height) / Math.max(1, own.width)))
+        const H = Math.max(1, Math.round((W * box.height) / box.width))
         if (W * H > MAX_SVG_PIXELS) throw new Error(tooBig())
         // The frames' budget again, with the SVG's real size (its record may have
         // none, or an old one): checked before anything is drawn (review 4 of PR #20).
@@ -780,7 +781,7 @@ export class ConvertService {
         const dir = join(work, 'svg')
         await mkdir(dir)
         const paths = await this.d.svg!.frames(
-          withViewBox(safe.svg, svgBox(safe.svg) ?? own),
+          svg,
           W,
           H,
           frameTimes(s.durationMs, s.fps),

@@ -568,6 +568,27 @@ describe('an SVG (1.14.0): drawn at the print’s own pixels, never enlarged', (
     expect(await readFile(a.path, 'utf8')).toBe(before)
   })
 
+  it('one 2 by 3 inches with no viewBox fits a 2 × 3 inch print exactly: nothing cut', async () => {
+    const s = await setup('print-svg-inches', { ffmpeg: false })
+    const two = { ...card, name: '2 × 3 in', unit: 'in' as const, width: 2_000, height: 3_000 }
+    const file =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="3in"><rect width="192" height="288"/></svg>'
+    const a = await s.save(new TextEncoder().encode(file), 'label', two, 'image/svg+xml')
+    const [plan] = await s.svc.plan([a.id])
+    expect(plan).toMatchObject({ to: { width: 600, height: 900 }, crop: false })
+    expect(plan.cut).toEqual({ x: 0, y: 0 })
+    const f = (await s.svc.chooseFolder([a.id]))!
+    await s.svc.save(f.token, [a.id], { keepBoth: false, cropOk: false })
+    expect(drawn).toEqual([
+      {
+        svg: file.replace('<svg', '<svg viewBox="0 0 192 288"'),
+        width: 600,
+        height: 900,
+        times: [0]
+      }
+    ])
+  })
+
   it('another shape: covers the print, asks before it cuts, then trims evenly', async () => {
     const s = await setup('print-svg-crop', { ffmpeg: false })
     const a = await s.save(svg('100 100'), 'square', card, 'image/svg+xml')

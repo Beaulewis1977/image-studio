@@ -46,7 +46,7 @@ import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
 import { CONVERT_TMP } from '../media/convert'
 import { svgToPng } from '../media/svg-png'
-import { isSvgMime, sanitizeSvg, svgAnimation, svgBox, withViewBox } from '../media/svg-safe'
+import { isSvgMime, sanitizeSvg, svgAnimation, toRender } from '../media/svg-safe'
 import type { SvgFrameRenderer } from '../media/svg-tiles'
 import type { Database } from '../services/db'
 import { buildMeta, sidecarText } from './metadata'
@@ -389,7 +389,7 @@ export class PrintSaveService {
     return svgToPng(
       this.d.svg!,
       this.d.dataDir,
-      withViewBox(s.svg, s.box),
+      toRender(s.svg).svg,
       it.to.width + it.cut!.x,
       it.to.height + it.cut!.y
     )
@@ -461,7 +461,7 @@ async function readSvg(
   path: string
 ): Promise<{ svg: string; box: { width: number; height: number } } | null> {
   const safe = sanitizeSvg(await readFile(path))
-  return safe && { svg: safe.svg, box: svgBox(safe.svg) ?? { width: 1024, height: 1024 } }
+  return safe && { svg: safe.svg, box: toRender(safe.svg).box }
 }
 
 /**
