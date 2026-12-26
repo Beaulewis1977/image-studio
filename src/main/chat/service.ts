@@ -2158,13 +2158,17 @@ export class ChatService {
 
   /**
    * The most output tokens a message that writes an SVG may use in one
-   * request: "Animate SVG", or a code drawing (1.14.0; never more than its
-   * model can make). Undefined: it writes none.
+   * request: "Animate SVG", or a code drawing (1.14.0); never more than its
+   * model can make. It's what's sent as the request's limit, and exactly what
+   * the estimate, the gate and the hold count. Undefined: it writes none.
    */
   private svgTokens(send: SendOptions, animate: boolean): number | undefined {
-    if (!drawsCode(send)) return animate ? ANIMATE_OUTPUT_TOKENS : undefined
-    const own = this.d.registry.model(send.chatModel)?.chat?.maxOutputTokens
-    return Math.min(DRAW_OUTPUT_TOKENS, own ?? DRAW_OUTPUT_TOKENS)
+    if (drawsCode(send)) return this.atMostTokens(send.chatModel, DRAW_OUTPUT_TOKENS)
+    return animate ? this.atMostTokens(send.chatModel, ANIMATE_OUTPUT_TOKENS) : undefined
+  }
+
+  private atMostTokens(ref: ModelRef, tokens: number): number {
+    return Math.min(tokens, this.d.registry.model(ref)?.chat?.maxOutputTokens ?? tokens)
   }
 
   /** Send a message: now if the chat is free, or into the queue while a reply is under way. */
@@ -3043,7 +3047,8 @@ export class ChatService {
     const worst = (ref: ModelRef): number | null => {
       const lines = this.d.registry.get(ref.provider)?.estimate.chat?.(ref.model, 0, 0)
       if (!lines) return null
-      const c = costOf(svgWorst(lines, ANIMATE_OUTPUT_TOKENS), this.d.registry.prices(), true)
+      const most = this.atMostTokens(ref, ANIMATE_OUTPUT_TOKENS)
+      const c = costOf(svgWorst(lines, most), this.d.registry.prices(), true)
       return c.unknown ? null : c.usd
     }
     const mine = worst(send.chatModel)
@@ -4031,18 +4036,10 @@ export class ChatService {
                 estimate,
                 this.capOn() ? this.roundBound(send, req) : null,
                 // It writes an SVG: the request can't use more, so no more is held (review of PR #20).
-                most
-                  ? Math.min(most, chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY)
-                  : chatInfo?.chat?.maxOutputTokens
+                most ?? chatInfo?.chat?.maxOutputTokens
               )
           // It writes an SVG: at most its worst case (the estimate counted exactly that).
-          const limit = most
-            ? Math.min(
-                maxOutputTokens ?? Number.POSITIVE_INFINITY,
-                most,
-                chatInfo?.chat?.maxOutputTokens ?? Number.POSITIVE_INFINITY
-              )
-            : maxOutputTokens
+          const limit = most ? Math.min(maxOutputTokens ?? most, most) : maxOutputTokens
           // A new chat model (1.9.0) gets its Longest reply with every request,
           // like a custom endpoint (with the cap on, the cap's allowance is
           // already at most that).
@@ -6169,11 +6166,13 @@ const DRAW_CUT = `The drawing got too long (the app allows ${DRAW_OUTPUT_TOKENS.
 const ANIMATE_CUT =
   'The animated SVG got too long (the app allows about 100,000 tokens for one): ask for a simpler animation.'
 
-/** A chat estimate with its output tokens at the most a request that writes an SVG may use. */
+/**
+ * A chat estimate with its output tokens at exactly the most a request that
+ * writes an SVG may use (its limit as sent): never fewer, and never the
+ * model's own longest reply, which a PDF in the chat would count.
+ */
 function svgWorst(lines: UsageLine[], most: number): UsageLine[] {
-  return lines.map((l) =>
-    l.unit === 'output_token' ? { ...l, quantity: Math.max(l.quantity, most) } : l
-  )
+  return lines.map((l) => (l.unit === 'output_token' ? { ...l, quantity: most } : l))
 }
 
 /** What the chat model is told for "Animate SVG" (`source`: an SVG comes with the message). */

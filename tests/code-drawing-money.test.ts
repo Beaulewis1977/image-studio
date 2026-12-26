@@ -7,7 +7,9 @@
 import { writeFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Draft, Message, ReplyTool } from '../src/shared/chat'
-import { DRAW_OUTPUT_TOKENS } from '../src/shared/chat'
+import { ANIMATE_OUTPUT_TOKENS, DRAW_OUTPUT_TOKENS } from '../src/shared/chat'
+import type { Cost } from '../src/shared/providers/types'
+import type { AttachedDoc } from '../src/main/edits/uploads'
 import type { AnyTool } from '../src/main/tools/registry'
 import { encodePng } from '../src/main/fixtures/png'
 import { messagesPath } from '../src/main/chat/session-log'
@@ -20,6 +22,7 @@ import {
   type ChatHarness,
   type HarnessSettings
 } from './chat-harness'
+import { pdf } from './doc-fixtures'
 import { fakeTool } from './fake-tool'
 
 let h: ChatHarness
@@ -139,6 +142,35 @@ describe('the gate', () => {
     await h.idle(s.id)
     expect(posts()).toHaveLength(0)
   })
+})
+
+describe('with a PDF in the chat', () => {
+  it.each(PROVIDERS)(
+    'the estimate and the hold count the limit that’s sent, not the model’s longest reply (%s)',
+    async (_name, chatModel) => {
+      await start('draw-pdf')
+      const s = h.chat.createSession()
+      const file = (await h.uploads.add(pdf(2), 'notes.pdf')) as AttachedDoc
+      const own = h.registry.model(chatModel)!.chat!.maxOutputTokens!
+      expect(own).toBeGreaterThan(DRAW_OUTPUT_TOKENS)
+      const out = (e: { cost: Cost }): number =>
+        e.cost.lines.find((l) => l.unit === 'output_token')!.quantity
+      const plain = h.draft('What does it say?', { chatModel, files: [file.asset.id] })
+      expect(out(await h.chat.estimate(s.id, { ...plain, mode: 'general' }))).toBe(own)
+      const animate = await h.chat.estimate(s.id, { ...plain, animate: { sourceId: null } })
+      expect(out(animate)).toBe(Math.min(ANIMATE_OUTPUT_TOKENS, own))
+      const d = drawing(call(0, 'cat'), { chatModel, files: [file.asset.id] })
+      const est = await h.chat.estimate(s.id, d)
+      expect(est.atMost).toBe(true)
+      expect(out(est)).toBe(DRAW_OUTPUT_TOKENS)
+      await h.chat.send(s.id, d)
+      const a = reply(await h.idle(s.id))
+      expect(posts().map(limitOf)).toEqual([DRAW_OUTPUT_TOKENS])
+      const hold = h.jobs.forMessage(a.id).find((j) => j.op === 'chat')!.hold!
+      expect(hold / est.cost.usd).toBeGreaterThan(0.99)
+      expect(hold / est.cost.usd).toBeLessThan(1.01)
+    }
+  )
 })
 
 describe('what a code drawing uses', () => {
