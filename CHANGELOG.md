@@ -20,7 +20,8 @@ dependencies.
   and the chat model replaces only the parts it changes. Each change is a new
   image with the earlier one in Versions; the original never changes. The
   current drawing is the newest one drawn this way in the chat, or the one you
-  pick with **Change this drawing…** on its card; never an SVG you attached.
+  pick with **Change this drawing…** on its card; never an SVG you attached. It's
+  chosen when the message's turn comes and kept with it, for a Retry too.
 - **Animations** with CSS or SMIL, with Pause and Play on the card. They start
   paused with reduce motion on, are still in the gallery, and the Animated
   filter finds them.
@@ -71,8 +72,13 @@ dependencies.
   your message now, marked as data.
 - **An older animated SVG could play with reduce motion on** the first time it
   was shown. Its still picture shows until the app knows whether it moves.
+  Compare shows the still too.
 - **A conversion of an SVG with a size but no `viewBox`** was mostly empty at a
-  larger size.
+  larger size. A size in inches, millimetres and the like keeps its shape now,
+  and a background set on the `<svg>` itself is kept.
+- **On the phone, an SVG couldn't be painted on or attached as a copy.** It gets
+  the PNG the PC checked and drew.
+- **Two Animate SVG calls in one answer saved two images.** Only the first runs.
 - **With a PDF in the chat, Animate SVG was counted at the model's longest
   reply**, not at the limit that's sent.
 - **Claude's long answers to a tool arrive as they're written.** Minutes of
@@ -110,7 +116,7 @@ dependencies.
 
 - `src/main/media/svg-limits.ts` counts what an SVG draws, copies included,
   without drawing it: at most 50,000 elements, 2,000,000 points and letters,
-  64 levels, 500 SMIL animations and 256 KB of CSS. Measured with Electron 45:
+  64 levels, 500 SMIL animations (copies too) and 256 KB of CSS. Measured with Electron 45:
   34,000 elements took 0.3 s, 340,000 took 3.3 s, and a million copies weren't
   drawn after 25 s. The count itself takes under 0.2 s on a 20 MB file.
   `src/main/media/svg-show.ts` keeps what the test draw (10 s at most) found on
