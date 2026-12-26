@@ -3,7 +3,7 @@
 // here (it writes small PNGs); what it's given is checked: only the cleaned
 // SVG, at the size and times the recipe says.
 
-import { readdir, writeFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkRecipe } from '../src/shared/recipe'
@@ -126,6 +126,34 @@ describe('the argument list for an SVG’s frames', () => {
 })
 
 describe('SVG conversions (fake window, fake ffmpeg)', () => {
+  it('one with a size and no viewBox is drawn with one at any size; its file stays as it was', async () => {
+    c = await convertHarness('7b-svg-nobox')
+    const plain =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100"/></svg>'
+    const a = await c.save(new TextEncoder().encode(plain), 'image/svg+xml', 'a square')
+    const before = await readFile(a.path, 'utf8')
+    const { r, calls } = fakeRenderer()
+    const convert = new ConvertService({
+      dataDir: c.h.dataDir,
+      db: c.h.db,
+      images: c.h.images,
+      ffmpeg: new FfmpegTool({ dataDir: c.h.dataDir, allowDownload: () => () => undefined }),
+      svg: r
+    })
+    const job = await convert.convert({
+      kind: 'svg',
+      inputs: [a.id],
+      svg: { width: 1000 },
+      steps: [],
+      output: { format: 'png', plays: 1 }
+    })
+    expect(job.state).toBe('done')
+    expect(calls.map((x) => [x.svg, x.width, x.height])).toEqual([
+      [plain.replace('<svg', '<svg viewBox="0 0 100 100"'), 1000, 1000]
+    ])
+    expect(await readFile(a.path, 'utf8')).toBe(before)
+  })
+
   it('SVG → PNG at any size: no ffmpeg needed; drawn from the cleaned SVG', async () => {
     c = await convertHarness('7b-svg-png')
     const svg = await c.save(new TextEncoder().encode(ANIMATED), 'image/svg+xml', 'a dot')

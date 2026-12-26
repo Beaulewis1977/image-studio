@@ -543,6 +543,30 @@ export function svgBox(svg: string): { width: number; height: number } | null {
   return null
 }
 
+/**
+ * An SVG to draw at another size than its own: one with no viewBox gets one
+ * from its own size (`box`: its width and height), or its shapes would stay
+ * as small as they were in a larger, mostly empty picture. For the render
+ * only: no file is ever changed.
+ */
+export function withViewBox(svg: string, box: { width: number; height: number }): string {
+  const tag = rootTag(svg)
+  if (!tag) return svg
+  const has = /\sviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(tag)
+  const n = (has?.[1] ?? has?.[2] ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+  if (n.length === 4 && n.every(Number.isFinite) && n[2] > 0 && n[3] > 0) return svg
+  // (One a browser can't use goes: two would make the file unreadable.)
+  const open = (has ? tag.replace(has[0], '') : tag).replace(
+    /^<svg/i,
+    (m) => `${m} viewBox="0 0 ${box.width} ${box.height}"`
+  )
+  const at = svg.indexOf(tag)
+  return svg.slice(0, at) + open + svg.slice(at + tag.length)
+}
+
 /** The record's fields for an SVG that moves (1.14.0): it can be paused, and starts paused with reduce motion on. */
 export function svgMoves(svg: string): { animated?: true; durationMs?: number } {
   const a = svgAnimation(svg)

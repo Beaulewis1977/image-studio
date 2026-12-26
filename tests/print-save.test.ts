@@ -553,6 +553,21 @@ describe('an SVG (1.14.0): drawn at the print’s own pixels, never enlarged', (
     expect(img.data[3]).toBe(0)
   })
 
+  it('one with a size and no viewBox is drawn with one, so it fills the print; its file stays as it was', async () => {
+    const s = await setup('print-svg-nobox', { ffmpeg: false })
+    const file =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="163" height="222px"><rect width="163" height="222"/></svg>'
+    const a = await s.save(new TextEncoder().encode(file), 'plain', card, 'image/svg+xml')
+    const before = await readFile(a.path, 'utf8')
+    const f = (await s.svc.chooseFolder([a.id]))!
+    const r = await s.svc.save(f.token, [a.id], { keepBoth: false, cropOk: false })
+    expect(r.skipped).toEqual([])
+    expect(drawn).toHaveLength(1)
+    expect(drawn[0].svg).toBe(file.replace('<svg', '<svg viewBox="0 0 163 222"'))
+    expect(drawn[0].width).toBeGreaterThanOrEqual(815)
+    expect(await readFile(a.path, 'utf8')).toBe(before)
+  })
+
   it('another shape: covers the print, asks before it cuts, then trims evenly', async () => {
     const s = await setup('print-svg-crop', { ffmpeg: false })
     const a = await s.save(svg('100 100'), 'square', card, 'image/svg+xml')

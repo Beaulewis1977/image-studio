@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import type { Asset } from '@shared/entities'
 import { log } from '../core/logger'
 import { svgProblem } from './svg-limits'
-import { sanitizeSvg, svgAnimation, svgMoves, svgSize } from './svg-safe'
+import { sanitizeSvg, svgAnimation, svgBox, svgMoves, svgSize, withViewBox } from './svg-safe'
 import { MAX_SVG_PIXELS, type TestDraw } from './svg-tiles'
 
 /** Raised when the limits or the test change: every SVG is then tried again. */
@@ -76,7 +76,8 @@ export class SvgShow {
     const a = svgAnimation(svg)
     const length = a.durationMs ?? 1000
     const times = a.animated ? [0, Math.round(length / 3), Math.round((length * 2) / 3)] : [0]
-    const r = await this.d.testDraw(svg, width, height, times, TEST_DRAW_MS)
+    const own = svgBox(svg) ?? { width, height }
+    const r = await this.d.testDraw(withViewBox(svg, own), width, height, times, TEST_DRAW_MS)
     if (r.state === 'heavy') return { state: 'heavy', why: 'it takes too long to draw' }
     return r
   }
@@ -124,7 +125,8 @@ export class SvgShow {
         : (svgSize(safe.svg) ?? { width: TEST_DRAW_PX, height: TEST_DRAW_PX })
     if (width * height > MAX_SVG_PIXELS)
       throw new Error(`This SVG is too large to draw (${width}×${height}).`)
-    return this.d.draw(safe.svg, width, height)
+    const own = svgBox(safe.svg) ?? { width, height }
+    return this.d.draw(withViewBox(safe.svg, own), width, height)
   }
 
   /**

@@ -46,7 +46,7 @@ import { runFfmpeg } from '../media/ffmpeg-run'
 import { PRINT_SCALE, printScaleArgs, sniffInput } from '../media/recipe-args'
 import { CONVERT_TMP } from '../media/convert'
 import { svgToPng } from '../media/svg-png'
-import { isSvgMime, sanitizeSvg, svgBox } from '../media/svg-safe'
+import { isSvgMime, sanitizeSvg, svgBox, withViewBox } from '../media/svg-safe'
 import type { SvgFrameRenderer } from '../media/svg-tiles'
 import type { Database } from '../services/db'
 import { buildMeta, sidecarText } from './metadata'
@@ -387,7 +387,7 @@ export class PrintSaveService {
     return svgToPng(
       this.d.svg!,
       this.d.dataDir,
-      s.svg,
+      withViewBox(s.svg, s.box),
       it.to.width + it.cut!.x,
       it.to.height + it.cut!.y
     )

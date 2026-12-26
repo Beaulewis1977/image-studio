@@ -46,7 +46,7 @@ import {
   type Plan,
   type PlanInput
 } from '@shared/recipe-plan'
-import { isSvgMime, sanitizeSvg, svgSize } from './svg-safe'
+import { isSvgMime, sanitizeSvg, svgBox, svgSize, withViewBox } from './svg-safe'
 import {
   frameTimes,
   MAX_SVG_PIXELS,
@@ -780,7 +780,7 @@ export class ConvertService {
         const dir = join(work, 'svg')
         await mkdir(dir)
         const paths = await this.d.svg!.frames(
-          safe.svg,
+          withViewBox(safe.svg, svgBox(safe.svg) ?? own),
           W,
           H,
           frameTimes(s.durationMs, s.fps),
