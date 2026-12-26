@@ -29,8 +29,9 @@ dependencies.
 - **Save for print takes SVGs:** drawn at the print's own pixels, sharp at any
   size, without ffmpeg. An SVG with another shape is trimmed evenly, and asks
   first when more than a little is cut off.
-- **A new built-in skill, `code-art`**, in use for code drawings only. Other
-  chats' instructions are the same as before.
+- **A new built-in skill, `code-art`**, added by itself to code drawings only.
+  Any other chat gets it only if you pin it there by hand; without that, its
+  instructions are the same as before.
 - The phone can ask for drawings under the usual rules, and shows them.
 
 ### Spending
