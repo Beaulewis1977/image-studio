@@ -40,6 +40,7 @@ import {
   ANIMATE_WHILE_DRAWING,
   DRAW_OUTPUT_TOKENS,
   drawsCode,
+  SVG_TOOLS,
   dropWorkingNotes,
   layerOptions,
   mergeOverrides,
@@ -4355,6 +4356,7 @@ export class ChatService {
       live.imageProblem = (img) =>
         provider.chat?.imageProblem?.({ ...asked, context: [...asked.context, ...results] }, img) ??
         null
+      live.drew = false
       for (const call of outcome.toolCalls) {
         const r = await this.runner.run(sid, rt, asstId, live, call, turn, offered, user, skillStep)
         toolCost = addCosts(toolCost, r.cost)
@@ -4362,8 +4364,8 @@ export class ChatService {
         if (call.name === LOAD_SKILL && r.item.role === 'tool')
           await this.recordLoaded(rt, asstId, r.item.output, step, made)
         if (FILE_TOOLS.includes(call.name)) this.recordRead(rt, asstId, call.id, step)
-        // One drawing per message: any call after the first is refused.
-        if (turn.draw && offered.has(call.name)) live.endsAfterStep ??= 'drawn'
+        // Only an answer's first drawing call runs, for Animate SVG too.
+        if (SVG_TOOLS.includes(call.name) && offered.has(call.name)) live.drew = true
       }
       // A code drawing (1.14.0) is one request: the reply ends with its call,
       // saved or refused (its card says why). Never another request for it, so

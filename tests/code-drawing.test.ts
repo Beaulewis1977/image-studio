@@ -152,7 +152,7 @@ describe.each([
       expect(a.status).toBe('done')
       return toolsOf(a).map((t) => [t.status, t.note])
     }
-    const refused = ['refused', expect.stringMatching(/one drawing per message/)]
+    const refused = ['refused', expect.stringMatching(/only the first drawing in an answer/)]
     expect(await ask(BEACH, BEACH.replace('r="30"', 'r="31"'), BEACH)).toEqual([
       ['done', undefined],
       refused,
@@ -166,6 +166,39 @@ describe.each([
     ])
     expect(saved()).toHaveLength(1)
     expect(posts()).toHaveLength(2)
+  })
+
+  it('Animate SVG too: a second one in the same answer saves nothing', async () => {
+    await start('animate-several')
+    const s = h.chat.createSession()
+    const moving = (r: number): string =>
+      BEACH.replace('/></svg>', `><animate attributeName="r" to="${r}"/></circle></svg>`)
+    const one = (step: number, name: string, r: number): string =>
+      call(step, 'animate_svg', { name, svg: moving(r) })
+    await h.chat.send(s.id, {
+      ...h.draft([one(0, 'first', 5), one(0, 'second', 6)].join('\n'), { chatModel }),
+      animate: { sourceId: null }
+    })
+    const a = reply(await h.idle(s.id))
+    expect(a.status).toBe('done')
+    expect(toolsOf(a).map((t) => [t.status, t.note])).toEqual([
+      ['done', undefined],
+      ['refused', expect.stringMatching(/only the first drawing in an answer/)]
+    ])
+    expect(saved().map((x) => x.name)).toEqual(['first'])
+    // One that can't be made: the chat model may still write it again, in its next answer.
+    await h.chat.send(s.id, {
+      ...h.draft([one(0, 'bad', 5).replace('<animate', '<nothing'), one(1, 'good', 7)].join('\n'), {
+        chatModel
+      }),
+      animate: { sourceId: null }
+    })
+    await h.idle(s.id)
+    expect(
+      saved()
+        .map((x) => x.name)
+        .sort()
+    ).toEqual(['first', 'good'])
   })
 
   it('arguments that aren’t the tool’s are refused, never run', async () => {

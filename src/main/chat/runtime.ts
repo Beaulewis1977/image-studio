@@ -40,6 +40,11 @@ export interface Live {
    * 'drawn', a code drawing's one request made its call (1.14.0).
    */
   endsAfterStep?: 'limits' | 'charged' | 'files' | 'drawn'
+  /**
+   * A tool that saves a drawing (draw_svg, edit_svg, animate_svg) was called in
+   * the answer being worked through: only its first such call runs (1.14.0).
+   */
+  drew?: boolean
   provider?: Provider
   /** Why the chat model wouldn't take a picture a tool would return now (its provider's limits), or null. */
   imageProblem?: (img: ImageFacts) => string | null

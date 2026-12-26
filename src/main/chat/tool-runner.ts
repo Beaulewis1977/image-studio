@@ -39,6 +39,7 @@ import type {
   ReplyTool,
   SessionActivity
 } from '@shared/chat'
+import { SVG_TOOLS } from '@shared/chat'
 import { appError, cardError, toErrorInfo } from '@shared/errors'
 import {
   approvalCovers,
@@ -133,6 +134,11 @@ const CAPPED =
 /** One clip at a time (Phase 9b). */
 const VIDEO_BUSY_NOTE =
   'A video is already being made. One clip is made at a time. Nothing was sent.'
+/** A second drawing in one answer (Live.drew). */
+const ONE_DRAWING =
+  'Not run: only the first drawing in an answer is made. Ask for another in a new message.'
+const ONE_DRAWING_TELL =
+  'Not done: only the first drawing in an answer is made. Tell the user to ask for another in a new message.'
 /** Why the reply ends after this step (Live.endsAfterStep): a call after that isn't run. */
 const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
@@ -141,7 +147,7 @@ const STOP_NOTE: Record<NonNullable<Live['endsAfterStep']>, string> = {
     'Not run: a request in this reply failed and may have been charged, so it stopped. Send a new message to try again.',
   files:
     'Not run: a folder this reply read from may no longer be read (Settings → File access), so it stopped. Nothing more was sent.',
-  drawn: 'Not run: one drawing per message. Ask for another in a new message.'
+  drawn: ONE_DRAWING
 }
 const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
   limits:
@@ -150,7 +156,7 @@ const STOP_TELL: Record<NonNullable<Live['endsAfterStep']>, string> = {
     'Not done (nothing was sent): a request in this reply failed and may have been charged, so it ends here. Don’t call any tool again in this reply; the user can ask again in a new message.',
   files:
     'Not done (nothing was sent): the user’s folder access changed, so this reply ends here. Don’t call any tool again in this reply.',
-  drawn: 'Not done: one drawing per message, and this reply ends here.'
+  drawn: ONE_DRAWING_TELL
 }
 const VIDEO_BUSY_TELL =
   'Not done: a video is already being made, and only one is made at a time. Nothing was sent. Tell the user to ask again once it’s done; don’t call create_video again for it now.'
@@ -249,6 +255,10 @@ export class ToolRunner {
     if (ends) {
       h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: STOP_NOTE[ends] })
       return { item: answer(STOP_TELL[ends]), cost: ZERO_COST }
+    }
+    if (live.drew && plugin && SVG_TOOLS.includes(call.name)) {
+      h.addItem(sid, rt, asstId, { ...tool, status: 'refused', note: ONE_DRAWING })
+      return { item: answer(ONE_DRAWING_TELL), cost: ZERO_COST }
     }
     // Read first (Phase 14a's skill, Phase 12b's file; round 1 of the 12b
     // review: one rule for both): any image or video call in the same step as
