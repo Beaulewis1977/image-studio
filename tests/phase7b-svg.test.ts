@@ -185,6 +185,55 @@ describe('SVG conversions (fake window, fake ffmpeg)', () => {
     expect(calls[0].svg).toMatch(/^<svg viewBox="0 0 192 288"/)
   })
 
+  it('is planned at its own shape, whatever its record says: the megapixel limit too', async () => {
+    c = await convertHarness('7b-svg-plan')
+    const { r, calls } = fakeRenderer()
+    const convert = new ConvertService({
+      dataDir: c.h.dataDir,
+      db: c.h.db,
+      images: c.h.images,
+      ffmpeg: new FfmpegTool({ dataDir: c.h.dataDir, allowDownload: () => () => undefined }),
+      svg: r
+    })
+    // Saved before its size was read: nothing on its record.
+    const older = async (tag: string): Promise<string> => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" ${tag}><rect width="9" height="9"/></svg>`
+      const a = await c!.save(new TextEncoder().encode(svg), 'image/svg+xml', 'older')
+      c!.h.db.assets.put({ ...c!.h.db.assets.get(a.id)!, width: undefined, height: undefined })
+      return a.id
+    }
+    const recipe = (id: string, width: number) => ({
+      kind: 'svg',
+      inputs: [id],
+      svg: { width },
+      steps: [],
+      output: { format: 'png', plays: 1 }
+    })
+    // 7,500 × 5,000 is 37.5 megapixels: allowed (a square would be 56).
+    const wide = await older('width="3in" height="2in"')
+    expect(await convert.soundNote(recipe(wide, 7500))).toBeNull()
+    expect((await convert.preview(recipe(wide, 7500), 'p1')).bytes.byteLength).toBeGreaterThan(0)
+    expect((await convert.convert(recipe(wide, 7500))).state).toBe('done')
+    expect(calls.map((x) => [x.width, x.height])).toEqual([
+      [320, 213],
+      [7500, 5000]
+    ])
+    // 5,500 × 8,250 is 45: refused before it starts (a square would be 30).
+    const tall = await older('width="2in" height="3in"')
+    await expect(convert.start(recipe(tall, 5500))).rejects.toThrow(/too large to draw/)
+    // Its exact shape, not a rounded one (3 × 4), nor one side under a pixel.
+    const card = await older('viewBox="0 0 2.5 3.5"')
+    await expect(convert.start(recipe(card, 5400))).rejects.toThrow(/too large to draw/)
+    const small = await older('viewBox="0 0 0.5 0.25"')
+    expect((await convert.convert(recipe(small, 8000))).state).toBe('done')
+    expect(calls.at(-1)).toMatchObject({ width: 8000, height: 4000 })
+    // The panel's estimate and checks use the same size.
+    expect(await convert.prepareAssets([wide, tall])).toMatchObject([
+      { id: wide, width: 288, height: 192 },
+      { id: tall, width: 192, height: 288 }
+    ])
+  })
+
   it('SVG → PNG at any size: no ffmpeg needed; drawn from the cleaned SVG', async () => {
     c = await convertHarness('7b-svg-png')
     const svg = await c.save(new TextEncoder().encode(ANIMATED), 'image/svg+xml', 'a dot')
@@ -315,16 +364,16 @@ describe('the frames’ budget with the SVG’s real size (review 4 of PR #20)',
       svg: r
     })
     // 200 frames at 1024 wide: about 210 million pixels if square (allowed), 840 million as it is.
-    const job = await convert.convert({
-      kind: 'svg',
-      inputs: [tall.id],
-      svg: { width: 1024, durationMs: 10_000, fps: 20 },
-      steps: [],
-      output: { format: 'webm-vp9', plays: 1 }
-    })
-    expect(job).toMatchObject({ state: 'failed' })
-    expect(job.error).toMatch(/1024 × 4096 is too much to draw/)
+    await expect(
+      convert.start({
+        kind: 'svg',
+        inputs: [tall.id],
+        svg: { width: 1024, durationMs: 10_000, fps: 20 },
+        steps: [],
+        output: { format: 'webm-vp9', plays: 1 }
+      })
+    ).rejects.toThrow(/1024 × 4096 is too much to draw/)
     expect(calls).toHaveLength(0)
-    expect(await readdir(join(c.h.dataDir, CONVERT_TMP))).toEqual([])
+    expect(convert.list()).toEqual([])
   })
 })

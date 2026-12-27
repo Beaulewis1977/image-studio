@@ -46,7 +46,7 @@ import {
   type Plan,
   type PlanInput
 } from '@shared/recipe-plan'
-import { isSvgMime, sanitizeSvg, toRender } from './svg-safe'
+import { isSvgMime, sanitizeSvg, svgSize, toRender } from './svg-safe'
 import {
   frameTimes,
   MAX_SVG_PIXELS,
@@ -111,6 +111,9 @@ export interface Preview {
   bytes: Uint8Array
   mime: string
 }
+
+/** An SVG's own exact shape, in CSS pixels (toRender's box; not whole numbers). */
+type SvgShape = ReturnType<typeof toRender>['box']
 
 export class ConvertService {
   private jobs = new Map<string, { job: ConvertJob; stop: AbortController }>()
@@ -310,10 +313,37 @@ export class ConvertService {
     }
   }
 
-  /** The panel's images, an older video's size and length read first (so its checks are right). */
+  /**
+   * The panel's images, an older video's size and length read first, and an
+   * SVG's size from its file, as start() plans it (so its checks are right).
+   */
   async prepareAssets(ids: readonly string[]): Promise<Asset[]> {
     await this.ensureVideoFacts(ids)
-    return ids.map((id) => this.d.db.assets.get(id)).filter((a): a is Asset => !!a)
+    const list = ids.map((id) => this.d.db.assets.get(id)).filter((a): a is Asset => !!a)
+    return Promise.all(
+      list.map(async (a) => {
+        const size = svgSize((await this.svgText(a)) ?? '')
+        return size ? { ...a, ...size } : a
+      })
+    )
+  }
+
+  /** An SVG's cleaned text, from its file (undefined: not an SVG, or it can't be read). */
+  private async svgText(a: Asset | undefined): Promise<string | undefined> {
+    if (!a || !isSvgMime(a.mime)) return undefined
+    const file = await this.d.images.bytesOf(a.id).catch(() => null)
+    return (file && sanitizeSvg(file.bytes))?.svg
+  }
+
+  /**
+   * The exact shape run() draws an SVG recipe's SVG in (1.14.0), so it's
+   * planned and refused at its real size: its record may have none (one saved
+   * before sizes were read), or an older one, without its inches.
+   */
+  private async svgShape(r: Recipe): Promise<SvgShape | undefined> {
+    if (kindOf(r) !== 'svg') return undefined
+    const svg = await this.svgText(this.d.db.assets.get(r.inputs[0]))
+    return svg === undefined ? undefined : toRender(svg).box
   }
 
   private async readVideoFacts(exe: FfmpegExe, id: string): Promise<void> {
@@ -405,9 +435,11 @@ export class ConvertService {
   async start(raw: unknown, o: { signal?: AbortSignal } = {}): Promise<ConvertJob> {
     // An older video's real size and length first: the plan checks against them.
     // Stopped meanwhile (the signal): nothing starts (review 6 of PR #20).
-    await this.ensureVideoFacts(checkRecipe(raw).inputs, o.signal)
+    const checked = checkRecipe(raw)
+    await this.ensureVideoFacts(checked.inputs, o.signal)
+    const shape = await this.svgShape(checked)
     if (o.signal?.aborted) throw new RecipeError('Stopped.')
-    const { recipe, list, spec, plan } = this.prepare(raw)
+    const { recipe, list, spec, plan } = this.prepare(raw, shape)
     const job: ConvertJob = {
       id: randomUUID(),
       state: 'running',
@@ -445,17 +477,17 @@ export class ConvertService {
    * show. `id`: the window's own, to stop it (cancelPreview).
    */
   async preview(raw: unknown, id: string): Promise<Preview> {
-    const inputs = checkRecipe(raw).inputs
+    const checked = checkRecipe(raw)
     // Its Stop (cancelPreview, or quitting) covers reading an older video first too.
     this.previews.get(id)?.abort()
     const stop = new AbortController()
     this.previews.set(id, stop)
     let job: ConvertJob | undefined
     try {
-      await this.ensureVideoFacts(inputs, stop.signal)
+      await this.ensureVideoFacts(checked.inputs, stop.signal)
+      const shape = await this.svgShape(checked)
       if (stop.signal.aborted) throw new RecipeError('Stopped.')
-      const { recipe, list } = this.prepare(raw)
-      const plan = planOf(recipe, list.map(planInput))
+      const { recipe, list, plan } = this.prepare(raw, shape)
       const p = previewRecipe(recipe, plan)
       const small = checkRecipe(p.recipe)
       job = {
@@ -531,13 +563,21 @@ export class ConvertService {
   async soundNote(raw: unknown, signal?: AbortSignal): Promise<string | null> {
     // An older video's real facts first (sound included), as start() does;
     // Stop (the chat's signal) ends that wait at once.
-    await this.ensureVideoFacts(checkRecipe(raw).inputs, signal)
+    const checked = checkRecipe(raw)
+    await this.ensureVideoFacts(checked.inputs, signal)
+    const shape = await this.svgShape(checked)
     if (signal?.aborted) throw new RecipeError('Stopped.')
-    return this.prepare(raw).plan.soundNote ?? null
+    return this.prepare(raw, shape).plan.soundNote ?? null
   }
 
-  /** A recipe checked against what it's made from, this ffmpeg and the app's state. */
-  private prepare(raw: unknown): {
+  /**
+   * A recipe checked against what it's made from, this ffmpeg and the app's
+   * state. `shape`: an SVG recipe's, from its file (svgShape).
+   */
+  private prepare(
+    raw: unknown,
+    shape?: SvgShape
+  ): {
     recipe: Recipe
     list: Asset[]
     spec: OutputSpec
@@ -574,9 +614,12 @@ export class ConvertService {
       throw new RecipeError('That audio file isn’t there any more: add it again.')
     if (list.some((a) => a.media === 'audio'))
       throw new RecipeError('An audio file can only be a video’s sound (Sound → Audio file).')
-    // What it makes, from the records: refuses what can't be made (an
-    // animation step on a still, a clip too long to reverse…).
-    const plan = planOf(recipe, list.map(planInput))
+    // What it makes, from the records (an SVG: from its file): refuses what can't
+    // be made (an animation step on a still, a clip too long to reverse…).
+    const plan = planOf(
+      recipe,
+      list.map((a) => ({ ...planInput(a), ...shape }))
+    )
     if (kindOf(recipe) === 'svg' && plan.width * plan.height > MAX_SVG_PIXELS)
       throw new RecipeError(tooBig())
     const spec = OUTPUTS[recipe.output.format]

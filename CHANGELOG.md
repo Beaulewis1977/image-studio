@@ -76,6 +76,9 @@ dependencies.
 - **A conversion of an SVG with a size but no `viewBox`** was mostly empty at a
   larger size. A size in inches, millimetres and the like keeps its shape now,
   and a background set on the `<svg>` itself is kept.
+- **An older SVG with no size on its record was planned as a square** before a
+  conversion, so a wide one could be refused as too large. Its own shape counts
+  now, in the Convert panel too.
 - **On the phone, an SVG couldn't be painted on or attached as a copy.** It gets
   the PNG the PC checked and drew.
 - **Two Animate SVG calls in one answer saved two images.** Only the first runs.
