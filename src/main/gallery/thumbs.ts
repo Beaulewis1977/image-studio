@@ -23,6 +23,7 @@ import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import { mayRemove, removeFile } from '../core/delete-check'
+import { SVG_CHECK } from '../media/svg-show'
 import { shortHash } from './query'
 
 export const THUMBS_DIR = 'thumbs'
@@ -164,11 +165,16 @@ export class ThumbnailService {
     this.d.onFileState(id, 'ok')
     const key = shortHash(`${f.path.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`)
     const out = this.pathFor(id, size, key)
+    // An SVG's picture from before the drawing limits changed (1.14.0) is
+    // served only once the SVG passed today's check: until then it's made as
+    // a new one is, and one that's too complex has none.
+    const svg = a.format.toLowerCase() === 'svg'
     if (
-      await stat(out).then(
+      (!svg || (a.svgDrawn?.check === SVG_CHECK && a.svgDrawn.ok)) &&
+      (await stat(out).then(
         (s) => s.size > 0,
         () => false
-      )
+      ))
     ) {
       this.stats.served++
       return out
@@ -177,8 +183,7 @@ export class ThumbnailService {
     const poster = a.media === 'video' ? await this.d.posterOf?.(id) : null
     if (a.media === 'video' && !poster) return null
     // An SVG that moves, or may (not checked yet).
-    const moves =
-      a.format.toLowerCase() === 'svg' && (!!a.animated || !a.svgDrawn) && !!this.d.svgStill
+    const moves = svg && (!!a.animated || !a.svgDrawn) && !!this.d.svgStill
     if (!poster && !moves && !DECODABLE.has(a.format.toLowerCase())) return null
     const file = await this.d.readFile(poster ?? f.path)
     const bytes = moves ? await this.d.svgStill!(id, file) : file

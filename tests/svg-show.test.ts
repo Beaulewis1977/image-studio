@@ -286,14 +286,14 @@ describe('an animated SVG', () => {
     '><animate attributeName="r" to="1" dur="3s"/></circle></svg>'
   )
   const PICTURE = new Uint8Array([7, 7, 7])
-  const thumbs = () => {
+  const thumbs = (still = (id: string, bytes: Uint8Array) => show.still(id, bytes)) => {
     const made: { bytes: Uint8Array; mime: string }[] = []
     const t = new ThumbnailService({
       dataDir: h.dataDir,
       fileOf: (id) => h.images.fileOf(id),
       asset: (id) => h.db.assets.get(id),
       assets: () => h.db.assets.list(),
-      svgStill: (id, bytes) => show.still(id, bytes),
+      svgStill: still,
       render: async (bytes, mime) => {
         made.push({ bytes, mime })
         return new Uint8Array([1])
@@ -347,6 +347,50 @@ describe('an animated SVG', () => {
     expect((await serve(`studio-asset://${moves}/thumb-256`)).status).toBe(404)
     expect((await serve(`studio-asset://${still}/thumb-256`)).status).toBe(200)
     expect((await serve(`studio-asset://${moves}`)).status).toBe(200)
+  })
+
+  it('a cached thumbnail from before the limits changed isn’t served until it’s checked again', async () => {
+    h = await chatHarness('svg-still-older')
+    answer = async () => ({ state: 'ok', png: PICTURE })
+    // Its picture made and cached by an earlier check, which let it through.
+    const before = thumbs(async () => PICTURE)
+    const older = async (svg: string): Promise<string> => {
+      const a = await saveSvg(svg)
+      expect(await before.t.get(a.id, 256)).toMatch(/\.webp$/)
+      const sha256 = createHash('sha256')
+        .update(sanitizeSvg(await readFile(a.path))!.svg)
+        .digest('hex')
+      h.db.assets.put({ ...h.db.assets.get(a.id)!, svgDrawn: { check: 1, sha256, ok: true } })
+      return a.id
+    }
+    // 600 copies of one that moves: over today's limit of 500 animations.
+    const many = await older(
+      MOVES.replace('<circle', '<defs><circle id="c"')
+        .replace('</circle>', '</circle></defs>')
+        .replace('</svg>', `${'<use href="#c"/>'.repeat(600)}</svg>`)
+    )
+    const fine = await older(MOVES)
+    const { t, made } = thumbs()
+    const tile = async (id: string): Promise<string> => {
+      handleAssetProtocol(
+        (x) => h.images.fileOf(x),
+        (x, bytes, px) => show.forShow(x, bytes, px),
+        (x, size) => t.get(x, size)
+      )
+      const res = await electron.protocols.get('studio-asset')!(
+        new Request(`studio-asset://${id}/thumb-256`)
+      )
+      return res.headers.get('content-type') === 'image/webp' ? 'thumbnail' : res.text()
+    }
+    // The second time too: what's recorded by then says no.
+    for (let i = 0; i < 2; i++) expect(await tile(many)).toBe(TOO_COMPLEX_SVG)
+    expect(h.db.assets.get(many)!.svgDrawn).toMatchObject({ check: SVG_CHECK, ok: false })
+    expect(made).toHaveLength(0)
+    // One that passes keeps its thumbnail, checked once.
+    for (let i = 0; i < 2; i++) expect(await tile(fine)).toBe('thumbnail')
+    expect(h.db.assets.get(fine)!.svgDrawn).toMatchObject({ check: SVG_CHECK, ok: true })
+    expect(tried).toHaveLength(1)
+    expect(t.stats.served).toBe(1)
   })
 
   it('has a still thumbnail, its first frame; another SVG none; a heavy one none', async () => {
