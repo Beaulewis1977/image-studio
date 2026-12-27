@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import type { Asset } from '@shared/entities'
 import { log } from '../core/logger'
 import { svgProblem } from './svg-limits'
-import { sanitizeSvg, svgAnimation, svgMoves, svgSize, toRender } from './svg-safe'
+import { sanitizeSvg, svgAnimation, svgMoves, svgPixelSize, svgSize, toRender } from './svg-safe'
 import { MAX_SVG_PIXELS, type TestDraw } from './svg-tiles'
 
 /**
@@ -130,11 +130,7 @@ export class SvgShow {
     if (!safe) throw new Error('That isn’t an SVG the app can read.')
     if (!(await this.passes(id, safe.svg)).ok)
       throw new Error('This SVG is too complex to draw, so it can’t be attached or painted on.')
-    const a = this.d.asset(id)
-    const { width, height } =
-      a?.width && a.height
-        ? { width: a.width, height: a.height }
-        : (svgSize(safe.svg) ?? { width: TEST_DRAW_PX, height: TEST_DRAW_PX })
+    const { width, height } = svgPixelSize(this.d.asset(id), safe.svg)
     if (width * height > MAX_SVG_PIXELS)
       throw new Error(`This SVG is too large to draw (${width}×${height}).`)
     return this.d.draw(toRender(safe.svg).svg, width, height)

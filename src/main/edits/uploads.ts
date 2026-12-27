@@ -24,6 +24,7 @@ import {
 import { log } from '../core/logger'
 import type { Database } from '../services/db'
 import { extFor } from '../chat/image-store'
+import { isSvg, sanitizeSvg, svgPixelSize } from '../media/svg-safe'
 import { inspectImage, sniffType } from './inspect'
 import { removeLocation } from './location'
 import { firstReusable, oneCopyAtATime, reusable, saveCopy } from './save-copy'
@@ -247,6 +248,22 @@ export class UploadStore {
   }
 
   /**
+   * The size an image is shown at, which a copy or a layer of it must match.
+   * An SVG: the size its pixels were drawn at (SvgShow.pixels), read from its
+   * file when it was saved before sizes were kept.
+   */
+  private async shownSize(a: Asset): Promise<{ width: number; height: number }> {
+    const svg = isSvg({ path: a.path, mime: a.mime ?? '' })
+      ? sanitizeSvg(await this.bytesOf(a))?.svg
+      : undefined
+    if (svg !== undefined) return svgPixelSize(a, svg)
+    return {
+      width: a.facts?.shownWidth ?? a.width ?? 0,
+      height: a.facts?.shownHeight ?? a.height ?? 0
+    }
+  }
+
+  /**
    * The file's findings checked again from its bytes (before it's sent):
    * a record saved by an older check, or with none, gets today's. Only the
    * record changes; the file is only read. Null: the file can't be read or
@@ -348,8 +365,7 @@ export class UploadStore {
       throw new UploadError('The copy isn’t a PNG, JPEG or WebP image.')
     if (changes.includes('png') && facts.mime !== 'image/png')
       throw new UploadError('The PNG copy isn’t a PNG.')
-    const w0 = a.facts?.shownWidth ?? a.width ?? 0
-    const h0 = a.facts?.shownHeight ?? a.height ?? 0
+    const { width: w0, height: h0 } = await this.shownSize(a)
     if (changes.includes('smaller')) {
       if (facts.width >= w0 && facts.height >= h0)
         throw new UploadError('The smaller copy isn’t smaller.')
@@ -399,8 +415,7 @@ export class UploadStore {
       if (err instanceof UploadError) throw err
       throw new UploadError(`The ${kind} couldn’t be read: ${(err as Error).message}`)
     }
-    const w = target.facts?.shownWidth ?? target.width
-    const h = target.facts?.shownHeight ?? target.height
+    const { width: w, height: h } = await this.shownSize(target)
     if (alpha.width !== w || alpha.height !== h)
       throw new UploadError(
         `The ${kind} is ${alpha.width}×${alpha.height}, but the image is ${w}×${h}: they must be the same size.`

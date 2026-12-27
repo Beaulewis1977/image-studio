@@ -527,7 +527,21 @@ export function svgSize(svg: string): { width: number; height: number } | null {
   return b && { width: Math.max(1, Math.round(b.width)), height: Math.max(1, Math.round(b.height)) }
 }
 
-/** The same, not rounded: its exact shape (a 2.5 × 3.5 viewBox; 1.14.0). */
+/**
+ * The size a saved SVG's pixels are drawn at (SvgShow.pixels), and so what a
+ * PNG copy or a mask of it must match (1.14.0): its record's, else (one saved
+ * before sizes were kept) its own.
+ */
+export function svgPixelSize(
+  a: { width?: number; height?: number } | undefined,
+  svg: string
+): { width: number; height: number } {
+  return a?.width && a.height
+    ? { width: a.width, height: a.height }
+    : (svgSize(svg) ?? { width: 1024, height: 1024 })
+}
+
+/** The same as svgSize, not rounded: its exact shape (a 2.5 × 3.5 viewBox; 1.14.0). */
 export function svgBox(svg: string): { width: number; height: number } | null {
   const tag = rootTag(svg)
   if (!tag) return null

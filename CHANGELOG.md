@@ -81,6 +81,8 @@ dependencies.
   now, in the Convert panel too.
 - **On the phone, an SVG couldn't be painted on or attached as a copy.** It gets
   the PNG the PC checked and drew.
+- **An older SVG with no size on its record couldn't be attached or painted
+  on:** its copy or mask was refused as the wrong size.
 - **Two Animate SVG calls in one answer saved two images.** Only the first runs.
 - **With a PDF in the chat, Animate SVG was counted at the model's longest
   reply**, not at the limit that's sent.

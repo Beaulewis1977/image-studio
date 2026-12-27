@@ -227,6 +227,44 @@ describe('any saved SVG', () => {
     expect(drew).toHaveLength(1)
   })
 
+  it('one saved before its size was kept: its PNG copy and a mask painted on it are taken', async () => {
+    h = await chatHarness('svg-show-nosize', {}, { svgPixels: (id, b) => show.pixels(id, b) })
+    const mask = (w: number, hgt: number) => encodePng(w, hgt, (x) => [0, 0, 0, x ? 255 : 0])
+    for (const [tag, width, height] of [
+      ['width="2in" height="3in"', 192, 288],
+      // It says no size at all: drawn, and checked, as the app shows it.
+      ['', 1024, 1024]
+    ] as const) {
+      const a = await saveSvg(
+        `<svg xmlns="http://www.w3.org/2000/svg" ${tag}><circle r="9"/></svg>`
+      )
+      h.db.assets.put({ ...h.db.assets.get(a.id)!, width: undefined, height: undefined })
+      const png = (await h.chat.imageBytes(a.id))!
+      expect(drew.at(-1)).toMatchObject({ width, height })
+      expect((await h.uploads.addCopy(a.id, png, ['png'])).asset).toMatchObject({ width, height })
+      expect(await h.uploads.saveLayer('mask', a.id, mask(width, height))).toMatchObject({
+        layerFor: a.id,
+        width,
+        height
+      })
+      // Any other size is still refused.
+      const wrong = encodePng(100, 100, () => [9, 9, 9, 255])
+      await expect(h.uploads.addCopy(a.id, wrong, ['png'])).rejects.toThrow(/isn’t the same size/)
+      await expect(h.uploads.saveLayer('mask', a.id, mask(100, 100))).rejects.toThrow(
+        `but the image is ${width}×${height}`
+      )
+    }
+    // What an attachment's check read from the file never overrules what was drawn.
+    const b = await saveSvg(CIRCLE)
+    h.db.assets.put({ ...h.db.assets.get(b.id)!, width: 100, height: 100 })
+    await h.uploads.refreshFacts(b.id)
+    const drawn = (await h.chat.imageBytes(b.id))!
+    expect((await h.uploads.addCopy(b.id, drawn, ['png'])).asset).toMatchObject({
+      width: 100,
+      height: 100
+    })
+  })
+
   it('the phone gets the same checked PNG to copy or paint on, never the SVG', async () => {
     h = await chatHarness('svg-show-phone')
     const get = phoneImage({
