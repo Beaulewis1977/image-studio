@@ -82,7 +82,6 @@ import type { ImageBatchOps, Provider } from './providers/types'
 import {
   handleAssetProtocol,
   handleBatchProtocol,
-  isSvg,
   registerAssetScheme
 } from './services/asset-protocol'
 import { Database } from './services/db'
@@ -119,7 +118,7 @@ import { emptyPhoneFile, parsePhoneFile, type PhoneFile } from './phone/devices'
 import { PhoneService, webAppFile } from './phone/service'
 import { fakeTailscale, TailscaleClient } from './phone/tailscale'
 import { webAssets } from './phone/web-assets'
-import type { ImageKind } from './phone/server'
+import { phoneImage } from './phone/image'
 import { registerPhoneIpc } from './ipc-phone'
 import { registerMediaIpc } from './ipc-media'
 import { registerFilesIpc } from './ipc-files'
@@ -139,10 +138,12 @@ import { createOpenAIBatchOps } from './providers/openai/batch'
 import { FfmpegTool } from './media/ffmpeg-tool'
 import { ConvertService } from './media/convert'
 import { SvgRenderWindow } from './media/svg-render'
+import { drawTools } from './tools/draw-tools'
 import { mediaTools } from './tools/media-tools'
 import { fileTools } from './tools/file-tools'
 import { FilePreviews } from './files/ai-previews'
-import { forDownload } from './media/svg-safe'
+import { svgToPng } from './media/svg-png'
+import { SvgShow } from './media/svg-show'
 
 // Windows looks for a program in the current folder before PATH; this
 // documented opt-out turns that off for this process and any it starts.
@@ -590,6 +591,8 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     appVersion: app.getVersion(),
     // A provider's video, once it's saved (Phase 9b): facts and a poster with ffmpeg.
     describeVideo: (id) => convert.describeVideo(id),
+    // The window gets an SVG's pixels only as a PNG the hidden window drew (1.14.0).
+    svgPixels: (id, bytes) => svgShow.pixels(id, bytes),
     // Keep outside the mask (Phase 14c): a kept version in the Trash isn't made again.
     trashedAssets: () =>
       trash
@@ -599,7 +602,13 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // conversion service is made below; the tools only use it when called.
     // The file tools (Phase 12b) likewise: file access is set up below.
     tools: [
-      ...mediaTools({ convert: () => convert, ffmpeg: () => ffmpeg }),
+      ...mediaTools({
+        convert: () => convert,
+        ffmpeg: () => ffmpeg,
+        checkSvg: (svg) => svgShow.check(svg)
+      }),
+      // Code drawings (1.14.0).
+      ...drawTools({ checkSvg: (svg) => svgShow.check(svg) }),
       ...fileTools({
         folders: () => fileAccess.folders,
         explorer: () => fileAccess.explorer,
@@ -643,6 +652,17 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   await ffmpeg.load()
   // SVGs are drawn by a hidden, sandboxed, offscreen window (Phase 7b).
   const svgRender = new SvgRenderWindow(join(__dirname, '../preload'))
+  // Which SVGs may be drawn live (1.14.0): tried first in a hidden window of its own.
+  const svgTest = new SvgRenderWindow(join(__dirname, '../preload'), 'svg-test')
+  const svgShow = new SvgShow({
+    testDraw: (...a) => svgTest.testDraw(...a),
+    draw: (svg, width, height) => svgToPng(svgTest, dataDir, svg, width, height),
+    asset: (id) => db.assets.get(id),
+    record: (id, found) => {
+      const a = db.assets.get(id)
+      if (a) db.assets.put({ ...a, ...found })
+    }
+  })
   const convert = new ConvertService({
     dataDir,
     db,
@@ -669,6 +689,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     posterOf: (id) => convert.posterOf(id),
     asset: (id) => db.assets.get(id),
     assets: () => db.assets.list(),
+    svgStill: (id, bytes) => svgShow.still(id, bytes),
     render: thumbWorker.render,
     readFile: async (p) => new Uint8Array(await readFile(p)),
     onFileState: (id, s) => gallery.setFileState(id, s)
@@ -752,6 +773,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
   })
   handleAssetProtocol(
     (id) => images.fileOf(id),
+    (id, bytes, px) => svgShow.forShow(id, bytes, px),
     (id, size) => thumbs.get(id, size)
   )
 
@@ -949,6 +971,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     roots: [dataDir],
     fileOf: (id) => images.fileOf(id),
     ffmpeg: () => ffmpeg.exe(),
+    svg: svgRender,
     removeLocation: () => settings.value.edits.removeLocation,
     exportMeta: () => settings.value.library.export,
     pickFolder: async (defaultPath) => {
@@ -1020,28 +1043,6 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     }
     return icons.get(k)
   }
-  const phoneImage = async (
-    id: string,
-    kind: ImageKind
-  ): Promise<{ body: Buffer; type: string; name?: string } | undefined> => {
-    const thumb = kind === 'thumb-256' || kind === 'thumb-512'
-    if (thumb) {
-      const p = await thumbs.get(id, kind === 'thumb-512' ? 512 : 256).catch(() => null)
-      if (p) return { body: await readFile(p), type: 'image/webp' }
-    }
-    // Only images the app knows, from inside its own folders (as studio-asset://).
-    const f = await images.fileOf(id)
-    if (!f) return undefined
-    // An SVG has no thumbnail: its own file, cleaned, as below (1.10.0: the
-    // phone's image screen always asks for a thumbnail). Anything else: none.
-    if (thumb && !isSvg(f)) return undefined
-    const raw = await readFile(f.path).catch(() => null)
-    // An SVG goes cleaned (older ones weren't when saved): like a PC export.
-    const body = raw ? forDownload(raw, f.mime) : null
-    return body
-      ? { body: Buffer.from(body), type: f.mime, name: db.assets.get(id)?.name }
-      : undefined
-  }
   const phone = new PhoneService({
     store: phoneStore,
     settings: () => settings.value.phone,
@@ -1049,7 +1050,12 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
       settings.update({ phone: next })
     },
     call: callAsPhone,
-    image: phoneImage,
+    image: phoneImage({
+      fileOf: (id) => images.fileOf(id),
+      thumb: (id, size) => thumbs.get(id, size),
+      show: svgShow,
+      nameOf: (id) => db.assets.get(id)?.name
+    }),
     // A video's own file and size: its byte ranges are streamed, never read whole.
     video: async (id) => {
       const f = await images.fileOf(id)
@@ -1289,6 +1295,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
         images.stop()
         thumbWorker.close()
         svgRender.close()
+        svgTest.close()
         await Promise.all([
           settings.flush(),
           secrets.flush(),
@@ -1365,7 +1372,7 @@ Nothing was deleted: your earlier data is in the “…-before-import-…” fol
     // windows close too and the app quits (neither may keep it running).
     tieToMainWindow(
       win,
-      [thumbWorker, svgRender],
+      [thumbWorker, svgRender, svgTest],
       () => app.quit(),
       (m) => log.warn(m)
     )

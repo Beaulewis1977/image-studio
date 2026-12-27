@@ -5,6 +5,7 @@
 // keys, never paths). Read-only on the phone. Images made before 1.5.0 show
 // what their record has.
 
+import { isCodeDrawing } from '@shared/chat'
 import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Copy, Repeat } from 'lucide-react'
@@ -257,7 +258,9 @@ function SentPanel({ asset: a, readOnly, onReused }: PanelProps) {
         <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1">
           {a.imageRef && (
             <>
-              <dt className="text-muted-foreground">Image model</dt>
+              <dt className="text-muted-foreground">
+                {isCodeDrawing(a) ? 'Drawn by' : 'Image model'}
+              </dt>
               <dd>{a.imageRef.model}</dd>
             </>
           )}
@@ -346,7 +349,7 @@ function SentPanel({ asset: a, readOnly, onReused }: PanelProps) {
             <Copy /> Copy prompt
           </Button>
         )}
-        {!readOnly && a.sessionId && (
+        {!readOnly && a.sessionId && !isCodeDrawing(a) && (
           <Button
             size="sm"
             variant="outline"

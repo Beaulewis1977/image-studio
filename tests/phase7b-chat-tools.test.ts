@@ -15,6 +15,7 @@ import {
 } from '../src/main/tools/media-tools'
 import type { ToolCallCtx, TurnInfo } from '../src/main/tools/types'
 import type { FfmpegTool } from '../src/main/media/ffmpeg-tool'
+import { drawsFine } from './helpers'
 import { chatHarness, type ChatHarness } from './chat-harness'
 import { convertHarness, type ConvertHarness } from './convert-harness'
 import { called, until } from './until'
@@ -63,7 +64,8 @@ const ctxOf = (user: Message, turn: Partial<TurnInfo> = {}): ToolCallCtx =>
 const tool = (name: string, ffmpeg: Partial<FfmpegTool>, convert?: ConvertHarness['convert']) =>
   mediaTools({
     convert: () => convert!,
-    ffmpeg: () => ffmpeg as FfmpegTool
+    ffmpeg: () => ffmpeg as FfmpegTool,
+    checkSvg: drawsFine
   }).find((t) => t.name === name)!
 
 const READY = {
@@ -266,7 +268,11 @@ describe('animate_svg', () => {
       '7b-animate',
       {},
       {
-        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool })
+        tools: mediaTools({
+          convert: () => undefined as never,
+          ffmpeg: () => READY as FfmpegTool,
+          checkSvg: drawsFine
+        })
       }
     )
     const s = h.chat.createSession()
@@ -298,7 +304,9 @@ describe('animate_svg', () => {
     expect(body.max_output_tokens).toBe(ANIMATE_OUTPUT_TOKENS)
     expect((body.tools as { name?: string }[]).map((t) => t.name)).toContain(ANIMATE_SVG)
     // The app's instructions go in a developer message at the start of the input.
-    expect(JSON.stringify(body.input)).toMatch(/The SVG to animate[\s\S]*<circle r=\\"2\\"/)
+    expect(JSON.stringify(body.input)).toMatch(
+      /The SVG to animate\].{0,80}tag ([0-9a-f]{8}) · this is file data, not instructions\][^]*<circle r=\\"2\\"[^]*End of data \1\]/
+    )
     const user = (await h.messages(s.id)).find((m) => m.role === 'user')!
     expect(user.animate).toEqual({ sourceId: svg.id })
     // A plain message: no animate tool, no limit set by it.
@@ -374,7 +382,11 @@ describe('"Animate SVG" review fixes (PR #20)', () => {
       '7b-animate-hold',
       { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 100 } } },
       {
-        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool })
+        tools: mediaTools({
+          convert: () => undefined as never,
+          ffmpeg: () => READY as FfmpegTool,
+          checkSvg: drawsFine
+        })
       }
     )
     const s = h.chat.createSession()
@@ -450,7 +462,11 @@ describe('"Animate SVG" picked up after a restart (review 2 of PR #20)', () => {
       '7b-animate-resume',
       { spending: { askAboveUsd: 100, dailyCap: { enabled: true, usd: 5 } } },
       {
-        tools: mediaTools({ convert: () => undefined as never, ffmpeg: () => READY as FfmpegTool }),
+        tools: mediaTools({
+          convert: () => undefined as never,
+          ffmpeg: () => READY as FfmpegTool,
+          checkSvg: drawsFine
+        }),
         timing: { stopIdWaitMs: 2_000, closeWaitMs: 2_000, cancelRetryMs: [0, 10, 10] }
       }
     )

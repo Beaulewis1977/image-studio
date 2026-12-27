@@ -262,7 +262,13 @@ function toolsOf(tools: ToolDef[]): Json[] {
   return tools.map((t) => ({
     name: t.name,
     description: t.description,
-    input_schema: plainSchema(t.parameters)
+    input_schema: plainSchema(t.parameters),
+    // Without it Claude's API holds a long argument back until all of it is
+    // written, and minutes of silence look like a dropped connection (1.14.0;
+    // https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming,
+    // checked 2026-12-23). The arguments' JSON isn't checked by the API then:
+    // the app checks it anyway (streamReply).
+    ...(t.longInput ? { eager_input_streaming: true } : {})
   }))
 }
 

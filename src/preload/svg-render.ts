@@ -8,6 +8,7 @@
 
 import { ipcRenderer } from 'electron'
 import { layoutCaption } from '@shared/caption-layout'
+import { moveRoot, placeRoot } from './svg-root'
 
 let el: SVGSVGElement | null = null
 
@@ -38,7 +39,8 @@ ipcRenderer.on('svg:load', (_e, job: Load) => {
     el = document.importNode(root, true) as unknown as SVGSVGElement
     el.setAttribute('width', String(job.width))
     el.setAttribute('height', String(job.height))
-    el.style.cssText = 'display:block;position:absolute;left:0;top:0'
+    // Its own inline style stays (a background, say); only its place and size are set.
+    placeRoot(el, job.width, job.height)
     document.body.replaceChildren(el)
     el.pauseAnimations()
     ipcRenderer.send('svg:loaded', { id: job.id })
@@ -58,8 +60,7 @@ interface Seek {
 
 ipcRenderer.on('svg:seek', (_e, s: Seek) => {
   if (!el) return
-  el.style.left = `${-s.x}px`
-  el.style.top = `${-s.y}px`
+  moveRoot(el, s.x, s.y)
   el.setCurrentTime(s.t / 1000)
   for (const a of document.getAnimations()) {
     a.pause()

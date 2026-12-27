@@ -531,6 +531,8 @@ export interface StudioApi {
   /** The image's lineage: the tree it belongs to, and the path to it. */
   lineage(assetId: string): Promise<LineageTree | null>
   copyImage(assetId: string): Promise<void>
+  /** An SVG's cleaned code, to read (View code; the PC only). `cut`: only its start. */
+  svgCode(assetId: string): Promise<{ code: string; cut: boolean }>
   showImageInFolder(assetId: string): Promise<void>
   /** Save a copy elsewhere (a Save dialog). Resolves to where, or null if cancelled. */
   saveImageCopy(assetId: string): Promise<string | null>
@@ -817,7 +819,8 @@ export interface PrintItem {
   to: { width: number; height: number }
   ppi: number
   print?: string
-  how?: 'exact' | 'trim' | 'resize'
+  /** draw: an SVG, drawn at the print's own pixels (1.14.0). */
+  how?: 'exact' | 'trim' | 'resize' | 'draw'
   factor?: number
   cut?: { x: number; y: number }
   crop?: boolean

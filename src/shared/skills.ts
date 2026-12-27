@@ -241,9 +241,17 @@ export interface AutoInput {
   layered: boolean
   background?: string
   format?: string
+  /** A code drawing (1.14.0): the chat model draws, so the image model's settings don't count. */
+  draw?: boolean
   /** Images attached to the message (never document files, never a project's references). */
   images: number
 }
+
+/**
+ * The skill for code drawings (1.14.0): auto-included for them, and never listed
+ * in other chats (nothing there can use it, so their instructions stay as they were).
+ */
+export const CODE_ART = 'code-art'
 
 /** The auto-include table (docs/phase-14-image-upgrade.md): kept in one place, easy to change. */
 export const AUTO_SKILLS: { skill: string; rule: string; when: (i: AutoInput) => boolean }[] = [
@@ -255,7 +263,8 @@ export const AUTO_SKILLS: { skill: string; rule: string; when: (i: AutoInput) =>
   },
   { skill: 'animated-gifs', rule: 'Format: GIF', when: (i) => i.format === 'gif' },
   { skill: 'logos-and-icons', rule: 'Format: SVG', when: (i) => i.format === 'svg' },
-  { skill: 'multiple-references', rule: 'Two or more images attached', when: (i) => i.images >= 2 }
+  { skill: 'multiple-references', rule: 'Two or more images attached', when: (i) => i.images >= 2 },
+  { skill: CODE_ART, rule: 'Create: Code drawing', when: (i) => !!i.draw }
 ]
 
 export interface SkillUse {
@@ -309,7 +318,7 @@ export function pickSkills(
   const full = new Set(inUse.map((u) => u.name))
   return {
     inUse: inUse.slice(0, SKILLS_IN_FULL),
-    listed: enabled.filter((n) => !full.has(n)),
+    listed: enabled.filter((n) => !full.has(n) && (n !== CODE_ART || !!auto.draw)),
     overflow,
     missing
   }

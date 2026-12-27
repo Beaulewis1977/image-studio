@@ -76,3 +76,28 @@ export function stepOf(items: readonly unknown[], isResult: (it: Json) => boolea
   }
   return runs
 }
+
+const BEACH =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"><defs><linearGradient id="sky-fill" x2="0" y2="1"><stop offset="0" stop-color="#5bb4e8"/><stop offset="1" stop-color="#ffe3b0"/></linearGradient></defs><rect id="sky" width="800" height="600" fill="url(#sky-fill)"/><g id="sun" transform="translate(600 150)"><circle r="50" fill="#ffd34d"/></g><path id="sea" d="M0 340Q200 320 400 340T800 340V460H0Z" fill="#2b8fb8"/><path id="sand" d="M0 440Q260 410 520 450T800 440V600H0Z" fill="#f3d79b"/><g id="palm" transform="translate(170 460)"><path d="M0 0Q-20-120 25-230" fill="none" stroke="#8a5a33" stroke-width="18" stroke-linecap="round"/><path d="M25-230Q-60-280-120-220Q-50-240 25-230Q60-300 130-260Q70-260 25-230Q90-220 110-150Q60-200 25-230Q0-190-60-140Q-30-210 25-230" fill="#3d9a5b"/></g></svg>'
+
+/** Fixtures mode: what the fakes draw for a code drawing (1.14.0): a beach, then its sun bigger or smaller. */
+export function sampleDrawing(request: string, offered: readonly string[]): ScriptedCall[] {
+  if (!offered.includes('draw_svg')) return []
+  const r = /<circle r=\\*"(\d+)\\*" fill=\\*"#ffd34d/.exec(request)?.[1]
+  return offered.includes('edit_svg') && r
+    ? [
+        {
+          name: 'edit_svg',
+          args: {
+            name: 'Sunny beach',
+            edits: [
+              {
+                find: `<circle r="${r}" fill="#ffd34d"`,
+                replace: `<circle r="${Number(r) > 80 ? 40 : Number(r) + 25}" fill="#ffd34d"`
+              }
+            ]
+          }
+        }
+      ]
+    : [{ name: 'draw_svg', args: { name: 'Sunny beach', new_version: false, svg: BEACH } }]
+}

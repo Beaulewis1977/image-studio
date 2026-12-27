@@ -12,6 +12,7 @@ import { isLargeImage } from '@shared/edits'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
 import { imageUrl } from '@/lib/image-url'
+import { isMoving, unchecked } from '@/lib/playback'
 import { modelLabel, useCatalog } from '@/lib/models'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -87,6 +88,9 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
   }
   const reduceMotion =
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  // An SVG that moves (or may) shows its still with "reduce motion" on: there's no Pause here.
+  const stillSvg = (a: Asset): boolean =>
+    unchecked(a) || (reduceMotion && a.format === 'svg' && isMoving(a))
   const style = {
     transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`
   }
@@ -116,7 +120,7 @@ export function CompareDialog({ ids, onClose }: { ids: string[]; onClose: () => 
         // pane (fitted, its shape kept), so the preview fills it the same way
         // and lines up with the other images, side by side and in Swipe (the
         // real-data check found it drawn at the preview's own 512 px).
-        src={isLargeImage(a) ? imageUrl(a.id, 'thumb-512') : assetUrl(a.id)}
+        src={isLargeImage(a) || stillSvg(a) ? imageUrl(a.id, 'thumb-512') : assetUrl(a.id)}
         alt={a.name}
         draggable={false}
         className={cn(

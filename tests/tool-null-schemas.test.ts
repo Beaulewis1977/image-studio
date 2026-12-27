@@ -3,6 +3,7 @@
 // strict mode made the model pick a value, and conversions came out rotated
 // 90°, cropped 1:1 and flipped though nobody asked).
 
+import { drawsFine } from './helpers'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SendOptions } from '../src/shared/chat'
 import type { ModelInfo } from '../src/shared/providers/types'
@@ -75,7 +76,7 @@ describe('every registered tool’s nullable fields accept null', () => {
   const deps = { registry: { get: () => undefined } } as unknown as ImageToolDeps
   const all = new ToolRegistry([
     ...imageTools(deps),
-    ...mediaTools({ convert: () => undefined as never, ffmpeg: () => READY })
+    ...mediaTools({ convert: () => undefined as never, ffmpeg: () => READY, checkSvg: drawsFine })
   ]).all()
 
   it('the image tools, convert_media and animate_svg', () => {
@@ -120,7 +121,11 @@ describe('convert_media through the chat (fake OpenAI sends what strict mode all
       'null-enums',
       {},
       {
-        tools: mediaTools({ convert: () => svc.current!, ffmpeg: () => ffmpeg.current! })
+        tools: mediaTools({
+          convert: () => svc.current!,
+          ffmpeg: () => ffmpeg.current!,
+          checkSvg: drawsFine
+        })
       }
     )
     ffmpeg.current = new FfmpegTool({

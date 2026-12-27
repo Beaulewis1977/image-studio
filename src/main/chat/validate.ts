@@ -42,6 +42,7 @@ const sendOptions = z.object({
     .max(20)
     .optional(),
   appImageTools: z.boolean().optional(),
+  codeDrawing: z.boolean().optional(),
   // Phase 14c: the print size picked (a copy; it only set image.size).
   print: printSizeSchema.nullable().optional()
 })
@@ -77,6 +78,7 @@ const draft = sendOptions.extend({
     .strict()
     .optional(),
   animate: z.object({ sourceId: id.nullable() }).strict().optional(),
+  drawFrom: id.optional(),
   // The Name box (Phase 14a): made safe when it's used.
   fileName: z.string().max(200).optional(),
   // Phase 14b: "Write the prompt", and a Direct prompt that came from it.

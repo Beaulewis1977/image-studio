@@ -660,6 +660,46 @@ describe('Gallery: the bulk bar, export and compare', () => {
     }
   })
 
+  it('Compare: an animated SVG shows its still with reduce motion on, and plays without', async ({
+    skip
+  }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    for (const motion of ['reduce', 'no-preference'] as const) {
+      const page = await openGallery()
+      try {
+        await page.emulateMedia({ reducedMotion: motion })
+        await page.evaluate(() => {
+          type Img = Record<string, unknown> & { id: string }
+          const g = (globalThis as unknown as { stub: { gallery: { images: Img[] } } }).stub.gallery
+          const svg = { format: 'svg', mime: 'image/svg+xml', width: 400, height: 300 }
+          const checked = { svgDrawn: { check: 2, sha256: 'x', ok: true } }
+          g.images = g.images.map((i) =>
+            i.id === 'img-1'
+              ? { ...i, ...svg, ...checked, animated: true }
+              : i.id === 'img-2'
+                ? { ...i, ...svg, ...checked }
+                : i
+          )
+        })
+        await page.locator('#gallery-cell-img-1').click()
+        await page.locator('#gallery-cell-img-2').click({ modifiers: ['Control'] })
+        await page.keyboard.press('c')
+        const shown = page.locator('[data-compare-side] img')
+        await expect.poll(() => shown.count()).toBe(2)
+        const srcs = await shown.evaluateAll((els) =>
+          els.map((e) => (e as unknown as { getAttribute(n: string): string }).getAttribute('src'))
+        )
+        // One known not to move is always the SVG itself, sharp.
+        expect(srcs).toEqual([
+          motion === 'reduce' ? 'studio-asset://img-1/thumb-512' : 'studio-asset://img-1',
+          'studio-asset://img-2'
+        ])
+      } finally {
+        await closePage(page)
+      }
+    }
+  })
+
   it('Compare needs 2 to 4 images', async ({ skip }) => {
     if (!h?.browser) return skip(unavailableReason)
     const page = await openGallery()

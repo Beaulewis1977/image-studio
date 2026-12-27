@@ -71,6 +71,8 @@ export interface HarnessExtras {
   timing?: Partial<StopTiming>
   /** A provider's video once it's saved (Phase 9b: facts and a poster with ffmpeg). */
   describeVideo?: (assetId: string) => Promise<void>
+  /** A saved SVG's pixels for the window (1.14.0). */
+  svgPixels?: ChatServiceDeps['svgPixels']
   /** How long a clip's stream may go quiet (default 10 s), and may take to start. */
   videoTiming?: { idleMs: number; startMs?: number; maxAnswerBytes?: number }
   /** How the Gemini client times a stream's start (1.10.1: from when the fake has the request). */

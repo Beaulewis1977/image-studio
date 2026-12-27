@@ -253,6 +253,8 @@ export interface Asset {
   fps?: number
   /** Animations: how many times it plays (0: forever). */
   plays?: number
+  /** SVGs: whether it may be drawn live (1.14.0; absent: not tried yet). */
+  svgDrawn?: SvgDrawn
   /** 1–5 stars (absent: not rated). */
   rating?: number
   /** The collections it's in. */
@@ -268,6 +270,16 @@ export interface Asset {
    * (all identical), and what it was composited onto (the file that went).
    */
   kept?: KeptRecord
+}
+
+/** What an SVG's drawing check found (src/main/media/svg-show.ts). */
+export interface SvgDrawn {
+  /** The version of the check. */
+  check: number
+  /** What was drawn (its cleaned text). */
+  sha256: string
+  /** false: "Too complex to preview" is shown in its place. */
+  ok: boolean
 }
 
 export interface KeptRecord {

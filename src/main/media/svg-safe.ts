@@ -477,6 +477,11 @@ export function safeSvgBytes(bytes: Uint8Array): { bytes: Uint8Array; removed: s
   }
 }
 
+/** An SVG file (its type, or its name when an older record has no type). */
+export function isSvg(f: { path: string; mime: string }): boolean {
+  return f.mime === 'image/svg+xml' || /\.svg$/i.test(f.path)
+}
+
 export function isSvgMime(mime: string | undefined): boolean {
   return !!mime && /^image\/svg\+xml\b/i.test(mime)
 }
@@ -497,9 +502,19 @@ function rootTag(svg: string): string | null {
   return /<svg\b[^>]*>/i.exec(svg)?.[0] ?? null
 }
 
+/** CSS pixels in each absolute unit an SVG's size can have (96 to the inch). */
+const PX: Record<string, number> = {
+  px: 1,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  pt: 96 / 72,
+  pc: 16
+}
+
 const svgLength = (v: string | undefined): number | null => {
-  const m = v ? /^\s*([\d.]+)\s*(px)?\s*$/i.exec(v) : null
-  const n = m ? Number(m[1]) : NaN
+  const m = v ? /^\s*([\d.]+)\s*(px|in|cm|mm|pt|pc)?\s*$/i.exec(v) : null
+  const n = m ? Number(m[1]) * PX[(m[2] ?? 'px').toLowerCase()] : NaN
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
@@ -508,6 +523,26 @@ const svgLength = (v: string | undefined): number | null => {
  * null when it says neither (then it's drawn square).
  */
 export function svgSize(svg: string): { width: number; height: number } | null {
+  const b = svgBox(svg)
+  return b && { width: Math.max(1, Math.round(b.width)), height: Math.max(1, Math.round(b.height)) }
+}
+
+/**
+ * The size a saved SVG's pixels are drawn at (SvgShow.pixels), and so what a
+ * PNG copy or a mask of it must match (1.14.0): its record's, else (one saved
+ * before sizes were kept) its own.
+ */
+export function svgPixelSize(
+  a: { width?: number; height?: number } | undefined,
+  svg: string
+): { width: number; height: number } {
+  return a?.width && a.height
+    ? { width: a.width, height: a.height }
+    : (svgSize(svg) ?? { width: 1024, height: 1024 })
+}
+
+/** The same as svgSize, not rounded: its exact shape (a 2.5 × 3.5 viewBox; 1.14.0). */
+export function svgBox(svg: string): { width: number; height: number } | null {
   const tag = rootTag(svg)
   if (!tag) return null
   const attr = (n: string): string | undefined =>
@@ -523,13 +558,53 @@ export function svgSize(svg: string): { width: number; height: number } | null {
     .map(Number)
   const vw = vb.length === 4 && vb[2] > 0 ? vb[2] : null
   const vh = vb.length === 4 && vb[3] > 0 ? vb[3] : null
-  if (w && h) return { width: Math.round(w), height: Math.round(h) }
+  if (w && h) return { width: w, height: h }
   if (vw && vh) {
-    if (w) return { width: Math.round(w), height: Math.round((w * vh) / vw) }
-    if (h) return { width: Math.round((h * vw) / vh), height: Math.round(h) }
-    return { width: Math.round(vw), height: Math.round(vh) }
+    if (w) return { width: w, height: (w * vh) / vw }
+    if (h) return { width: (h * vw) / vh, height: h }
+    return { width: vw, height: vh }
   }
   return null
+}
+
+/**
+ * What a render draws an SVG from, at any size (Save for print, a conversion,
+ * the test draw, its pixels): its own exact shape in CSS pixels (1024 × 1024
+ * when it says none, as the app shows it), and its text with a viewBox.
+ */
+export function toRender(svg: string): { svg: string; box: { width: number; height: number } } {
+  const box = svgBox(svg) ?? { width: 1024, height: 1024 }
+  return { svg: withViewBox(svg, box), box }
+}
+
+/**
+ * An SVG to draw at another size than its own: one with no viewBox gets one
+ * from its own size (`box`: its width and height), or its shapes would stay
+ * as small as they were in a larger, mostly empty picture. For the render
+ * only: no file is ever changed.
+ */
+export function withViewBox(svg: string, box: { width: number; height: number }): string {
+  const tag = rootTag(svg)
+  if (!tag) return svg
+  const has = /\sviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(tag)
+  const n = (has?.[1] ?? has?.[2] ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+  if (n.length === 4 && n.every(Number.isFinite) && n[2] > 0 && n[3] > 0) return svg
+  // (One a browser can't use goes: two would make the file unreadable.)
+  const open = (has ? tag.replace(has[0], '') : tag).replace(
+    /^<svg/i,
+    (m) => `${m} viewBox="0 0 ${box.width} ${box.height}"`
+  )
+  const at = svg.indexOf(tag)
+  return svg.slice(0, at) + open + svg.slice(at + tag.length)
+}
+
+/** The record's fields for an SVG that moves (1.14.0): it can be paused, and starts paused with reduce motion on. */
+export function svgMoves(svg: string): { animated?: true; durationMs?: number } {
+  const a = svgAnimation(svg)
+  return a.animated ? { animated: true, ...(a.durationMs ? { durationMs: a.durationMs } : {}) } : {}
 }
 
 const toMs = (n: string, unit: string): number =>

@@ -22,7 +22,15 @@ import {
   Square,
   Wrench
 } from 'lucide-react'
-import type { Message, ReplyImage, ReplyItem, ReplyTool, ToolIcon } from '@shared/chat'
+import {
+  drawsCode,
+  isCodeDrawing,
+  type Message,
+  type ReplyImage,
+  type ReplyItem,
+  type ReplyTool,
+  type ToolIcon
+} from '@shared/chat'
 import type { Asset, Session } from '@shared/entities'
 import { confirmLabel } from '@shared/gate'
 import { COPY_CHANGE_LABEL } from '@shared/edits'
@@ -479,6 +487,8 @@ function branchFrom(m: Message, before: boolean, set: (p: { sessions: Session[] 
         if (m.files?.length) fileTrays.set(s.id, [...m.files])
         // An "Animate SVG" message is one again in the new chat.
         if (m.animate) animateInComposer(s.id, { sourceId: m.animate.sourceId })
+        // The drawing it was changing, too (1.14.0).
+        if (m.drawFrom) animateInComposer(s.id, { sourceId: m.drawFrom, change: true })
       }
       toast.success('Branched', { description: s.title })
       void api.listSessions().then((sessions) => set({ sessions }))
@@ -545,7 +555,13 @@ function RegenerateIcon({ m, assetId }: { m: Message; assetId: string }) {
       live = false
     }
   }, [assetId])
-  if (!asset || asset.media === 'video' || asset.lineage?.kind === 'convert') return null
+  if (
+    !asset ||
+    asset.media === 'video' ||
+    asset.lineage?.kind === 'convert' ||
+    isCodeDrawing(asset)
+  )
+    return null
   return (
     <>
       <ActionIcon
@@ -646,7 +662,7 @@ export const MessageView = memo(function MessageView({
                   ? `Direct · ${sentModelLabel(catalog, m.send.imageModel)}`
                   : m.send.mode === 'general'
                     ? `General · ${sentModelLabel(catalog, m.send.chatModel)}`
-                    : `${sentModelLabel(catalog, m.send.chatModel)} · ${sentModelLabel(catalog, m.send.imageModel)}`}
+                    : `${sentModelLabel(catalog, m.send.chatModel)} · ${drawsCode(m.send) ? 'Code drawing' : sentModelLabel(catalog, m.send.imageModel)}`}
               </span>
             )}
             {m.text && (

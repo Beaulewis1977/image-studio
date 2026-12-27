@@ -247,3 +247,9 @@ describe('the phone’s connection to the PC', () => {
     expect(resync).toHaveBeenCalledTimes(2)
   })
 })
+
+it('what the phone decodes itself is the PC’s checked picture, never an SVG (1.14.0)', async () => {
+  const { phoneApi } = await import('../src/renderer/src/mobile/web-api')
+  await phoneApi.imageBytes('svg-1')
+  expect(fetched).toEqual(['/api/image/svg-1/pixels'])
+})

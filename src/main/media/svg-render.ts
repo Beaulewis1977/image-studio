@@ -10,6 +10,10 @@
 // One window, kept between renders and resized for each (a second window in
 // the same session failed to load, checked with Electron 45); one render at a
 // time. Stop or a failure closes it; the next render makes a new one.
+//
+// The test draw (1.14.0, svg-show.ts) uses a second SvgRenderWindow with a
+// session of its own, so it never waits for a long conversion. A window that
+// closes takes its process with it: one stuck on a heavy SVG never goes on.
 
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -23,7 +27,9 @@ import {
   tilesFor,
   type CaptionJob,
   type CaptionRenderer,
-  type SvgFrameRenderer
+  type SvgFrameRenderer,
+  type TestDraw,
+  type Tile
 } from './svg-tiles'
 
 const STEP_TIMEOUT_MS = 20_000
@@ -36,10 +42,13 @@ export class SvgRenderWindow implements SvgFrameRenderer, CaptionRenderer {
   /** Closed for good (the main window closed, or the app is quitting): never opened again. */
   private closed = false
 
-  constructor(private readonly preloadDir: string) {}
+  constructor(
+    private readonly preloadDir: string,
+    private readonly partition = 'svg-render'
+  ) {}
 
   private session(): Electron.Session {
-    const ses = session.fromPartition('svg-render', { cache: false })
+    const ses = session.fromPartition(this.partition, { cache: false })
     if (!this.sessionReady) {
       ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: d.url !== 'about:blank' }))
       noSpellcheck(ses)
@@ -106,7 +115,9 @@ export class SvgRenderWindow implements SvgFrameRenderer, CaptionRenderer {
     })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (e) => e.preventDefault())
-    win.webContents.on('render-process-gone', () => this.drop())
+    win.webContents.on('render-process-gone', () => {
+      if (this.win === win) this.drop()
+    })
     this.win = win
     const ready = this.next(win, 'svg:ready')
     this.ready = win.loadURL('about:blank').then(() => ready.then(() => undefined))
@@ -120,9 +131,87 @@ export class SvgRenderWindow implements SvgFrameRenderer, CaptionRenderer {
   }
 
   private drop(): void {
-    if (this.win && !this.win.isDestroyed()) this.win.destroy()
+    const win = this.win
     this.win = undefined
     this.ready = undefined
+    if (!win || win.isDestroyed()) return
+    // Its process too: stuck on a heavy SVG, it would go on drawing.
+    win.webContents.forcefullyCrashRenderer()
+    win.destroy()
+  }
+
+  /** The window's picture (or why not): never waited for longer than a step may take. */
+  private async capture(win: BrowserWindow, tile: Tile): Promise<Electron.NativeImage> {
+    let timer: NodeJS.Timeout | undefined
+    let gone: (() => void) | undefined
+    try {
+      return await Promise.race([
+        win.webContents.capturePage({ x: 0, y: 0, width: tile.width, height: tile.height }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Drawing the SVG took too long.')),
+            STEP_TIMEOUT_MS
+          )
+          win.once('closed', (gone = () => reject(new Error('The SVG window closed.'))))
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+      if (gone && !win.isDestroyed()) win.removeListener('closed', gone)
+    }
+  }
+
+  /**
+   * Try to draw a cleaned SVG once (1.14.0): its picture at the first of
+   * `timesMs` (a PNG), or 'heavy' when all of them aren't drawn within
+   * `limitMs` or its process fails, or 'unreadable'. Throws when it couldn't
+   * be tried (the app is closing, the window didn't open).
+   */
+  testDraw(
+    svg: string,
+    width: number,
+    height: number,
+    timesMs: number[],
+    limitMs: number
+  ): Promise<TestDraw> {
+    const run = this.queue.then(() => this.tryDraw(svg, width, height, timesMs, limitMs))
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+
+  private async tryDraw(
+    svg: string,
+    width: number,
+    height: number,
+    timesMs: number[],
+    limitMs: number
+  ): Promise<TestDraw> {
+    const win = await this.open()
+    const timer = setTimeout(() => {
+      if (this.win === win) this.drop()
+    }, limitMs)
+    try {
+      win.setContentSize(width, height)
+      const loaded = this.next(win, 'svg:loaded')
+      win.webContents.send('svg:load', { id: 1, svg, width, height })
+      if (typeof (await loaded).error === 'string') return { state: 'unreadable' }
+      let png: Uint8Array | undefined
+      for (const t of timesMs) {
+        const seeked = this.next(win, 'svg:seeked')
+        win.webContents.send('svg:seek', { id: 1, t, x: 0, y: 0 })
+        await seeked
+        const img = await this.capture(win, { x: 0, y: 0, width, height })
+        png ??= new Uint8Array(img.toPNG())
+      }
+      return { state: 'ok', png: png! }
+    } catch (err) {
+      // The app is closing: it wasn't the SVG.
+      if (this.closed) throw err
+      if (this.win === win) this.drop()
+      return { state: 'heavy' }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /** One render at a time. */
@@ -165,12 +254,7 @@ export class SvgRenderWindow implements SvgFrameRenderer, CaptionRenderer {
           const seeked = this.next(win, 'svg:seeked')
           win.webContents.send('svg:seek', { id: 1, t, x: tile.x, y: tile.y })
           await seeked
-          let img = await win.webContents.capturePage({
-            x: 0,
-            y: 0,
-            width: tile.width,
-            height: tile.height
-          })
+          let img = await this.capture(win, tile)
           const got = img.getSize()
           // A display scale other than 100 % captures more pixels: back to the size asked for.
           if (got.width !== tile.width || got.height !== tile.height)

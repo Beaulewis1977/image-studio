@@ -10,7 +10,8 @@ import {
   sanitizeSvg,
   xmlDecode,
   svgAnimation,
-  svgSize
+  svgSize,
+  withViewBox
 } from '../src/main/media/svg-safe'
 
 const clean = (s: string): string => sanitizeSvg(s)!.svg
@@ -274,4 +275,33 @@ describe('SVG size and animation (7b)', () => {
     expect(out).not.toMatch(/onclick|onbegin|alert/)
     expect(svgAnimation(out)).toEqual({ animated: true, durationMs: 2000 })
   })
+})
+
+describe('a viewBox for a render', () => {
+  const box = { width: 100, height: 50.5 }
+  it('is added only where a browser has none it can use', () => {
+    const open = (tag: string) => withViewBox(`${tag}<g/></svg>`, box)
+    expect(open('<svg width="100" height="50.5">')).toBe(
+      '<svg viewBox="0 0 100 50.5" width="100" height="50.5"><g/></svg>'
+    )
+    for (const has of ['<svg viewBox="0 0 9 9">', '<svg viewBox="-1,-1, 9 9" width="4">'])
+      expect(open(has)).toBe(`${has}<g/></svg>`)
+    // One it can't use is replaced: never two.
+    for (const bad of ['', '0 0 0 9', '0 0 9', 'none'])
+      expect(open(`<svg viewBox="${bad}">`)).toBe('<svg viewBox="0 0 100 50.5"><g/></svg>')
+    // XML names have one spelling.
+    expect(open('<svg viewbox="0 0 9 9">')).toBe(
+      '<svg viewBox="0 0 100 50.5" viewbox="0 0 9 9"><g/></svg>'
+    )
+  })
+})
+
+it('an SVG’s size in inches, millimetres… is its size in CSS pixels', () => {
+  const size = (w: string, h: string) => svgSize(`<svg width="${w}" height="${h}"/>`)
+  expect(size('2in', '3IN')).toEqual({ width: 192, height: 288 })
+  expect(size('2.54cm', '25.4mm')).toEqual({ width: 96, height: 96 })
+  expect(size('72pt', '6pc')).toEqual({ width: 96, height: 96 })
+  expect(size('10px', '20')).toEqual({ width: 10, height: 20 })
+  // Sizes that depend on what's around it aren't its own.
+  for (const v of ['100%', '10em', 'auto']) expect(size(v, '10')).toBeNull()
 })

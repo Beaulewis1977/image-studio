@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { unavailableReason } from './browser-harness'
 import { startApp, stopApp, type Harness } from './browser/setup'
 import { sanitizeSvg } from '../src/main/media/svg-safe'
+import { moveRoot, placeRoot } from '../src/preload/svg-root'
 import { makeTemp, removeTemp } from './helpers'
 
 let h: Harness | undefined
@@ -108,6 +109,46 @@ describe('a cleaned stylesheet (fourth review of PR #14)', () => {
       } finally {
         await page.close()
       }
+    }
+  })
+})
+
+describe('the root <svg> as the hidden window draws it (1.14.0)', () => {
+  it('keeps its own inline style, at exactly the size and place asked for', async ({ skip }) => {
+    if (!h?.browser) return skip(unavailableReason)
+    // Cleaned like any SVG: what reaches outside is gone, its background isn't.
+    const svg = sanitizeSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" style="background:rgb(1, 2, 3);width:50%;max-width:9px;position:fixed;left:40px;margin:7px;border:2px solid red;--x:url(https://e.example/a.svg)"><style>svg{height:3px!important;top:5px!important}</style><rect width="10" height="10"/></svg>'
+    )!.svg
+    expect(svg).toMatch(/background:rgb\(1, 2, 3\)/)
+    expect(svg).not.toMatch(/e\.example/)
+    const page = await h.browser.newPage()
+    try {
+      await page.setContent(`<body style="margin:0">${svg}</body>`)
+      const at = (run: string): Promise<unknown> =>
+        page.evaluate(`(() => {
+          const el = document.querySelector('svg')
+          ;(${run})(el)
+          const r = el.getBoundingClientRect()
+          return [r.left, r.top, r.width, r.height, getComputedStyle(el).backgroundColor]
+        })()`)
+      const color = 'rgb(1, 2, 3)'
+      expect(await at(`(el) => (${placeRoot.toString()})(el, 300, 200)`)).toEqual([
+        0,
+        0,
+        300,
+        200,
+        color
+      ])
+      expect(await at(`(el) => (${moveRoot.toString()})(el, 120, 80)`)).toEqual([
+        -120,
+        -80,
+        300,
+        200,
+        color
+      ])
+    } finally {
+      await page.close()
     }
   })
 })

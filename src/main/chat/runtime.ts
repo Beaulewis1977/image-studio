@@ -36,9 +36,15 @@ export interface Live {
    * (1.8.3; a new message needs a new OK); 'charged', a paid tool call in it
    * failed after it may have been charged (1.9.2), so it isn't asked for again;
    * 'files', a folder something in it was read from (and sent) may no longer
-   * be read (Phase 12b, round 1 of the review): its next request isn't sent.
+   * be read (Phase 12b, round 1 of the review): its next request isn't sent;
+   * 'drawn', a code drawing's one request made its call (1.14.0).
    */
-  endsAfterStep?: 'limits' | 'charged' | 'files'
+  endsAfterStep?: 'limits' | 'charged' | 'files' | 'drawn'
+  /**
+   * A tool that saves a drawing (draw_svg, edit_svg, animate_svg) was called in
+   * the answer being worked through: only its first such call runs (1.14.0).
+   */
+  drew?: boolean
   provider?: Provider
   /** Why the chat model wouldn't take a picture a tool would return now (its provider's limits), or null. */
   imageProblem?: (img: ImageFacts) => string | null

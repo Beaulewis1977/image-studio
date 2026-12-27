@@ -13,6 +13,7 @@ import { CONVERT_MEDIA, mediaTools } from '../src/main/tools/media-tools'
 import type { FfmpegTool } from '../src/main/media/ffmpeg-tool'
 import type { ToolCallCtx } from '../src/main/tools/types'
 import { sampleGif } from '../src/main/fixtures/gif'
+import { drawsFine } from './helpers'
 import { chatHarness, type ChatHarness } from './chat-harness'
 
 let h: ChatHarness | undefined
@@ -91,9 +92,11 @@ describe('convert_media shows every step it will do', () => {
   } as unknown as FfmpegTool
   // A clip with no sound to drop (the service's sound check, Phase 9b).
   const convert = { soundNote: async () => null, findAudio: () => undefined }
-  const tool = mediaTools({ convert: () => convert as never, ffmpeg: () => READY }).find(
-    (t) => t.name === CONVERT_MEDIA
-  )!
+  const tool = mediaTools({
+    convert: () => convert as never,
+    ffmpeg: () => READY,
+    checkSvg: drawsFine
+  }).find((t) => t.name === CONVERT_MEDIA)!
   const user: Message = {
     id: 'u-1',
     sessionId: 's',

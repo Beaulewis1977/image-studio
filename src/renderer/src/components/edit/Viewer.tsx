@@ -4,6 +4,7 @@
 // Phase 14c: print guides (trim, bleed, safe area, corners) and background
 // swatches for transparent images, on screen only (never in the file).
 
+import { TooComplexLine } from '../media/SvgCode'
 import { useEffect, useRef, useState } from 'react'
 import { Columns2, FileText, Film, Frame, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Dialog as D } from 'radix-ui'
@@ -13,7 +14,7 @@ import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/attachments'
 import { imageUrl } from '@/lib/image-url'
 import { AnimatedMedia, PlayToggle } from '../media/AnimatedMedia'
-import { isMoving, usePlayback } from '@/lib/playback'
+import { isMoving, unchecked, usePlayback } from '@/lib/playback'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent } from '../ui/dialog'
 import { LineageTree } from './LineageTree'
@@ -279,9 +280,13 @@ export function Viewer({
 }
 
 /** The picture: an animation or video plays (with its own Pause / Play); a still is an image. */
-function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSProperties }) {
+function ViewerMedia({ asset: given, style }: { asset: Asset; style: React.CSSProperties }) {
+  // An SVG not checked yet: its record read again once its still picture has loaded.
+  const [checked, setChecked] = useState<Asset | null>(null)
+  const asset = checked?.id === given.id ? checked : given
   const playback = usePlayback()
   const [failed, setFailed] = useState(false)
+  const [loaded, setLoaded] = useState(0)
   const className = 'absolute top-1/2 left-1/2 max-h-full max-w-full select-none'
   // An audio file you added (Phase 9b): a player, no picture.
   if (asset.media === 'audio')
@@ -337,14 +342,28 @@ function ViewerMedia({ asset, style }: { asset: Asset; style: React.CSSPropertie
         </>
       )
     return (
-      <img
-        src={assetUrl(asset.id)}
-        alt={asset.prompt ?? asset.name}
-        draggable={false}
-        className={className}
-        style={style}
-        onError={() => setFailed(true)}
-      />
+      <>
+        <img
+          src={unchecked(asset) ? imageUrl(asset.id, 'thumb-512') : assetUrl(asset.id)}
+          alt={asset.prompt ?? asset.name}
+          draggable={false}
+          className={className}
+          style={style}
+          onError={() => setFailed(true)}
+          onLoad={() => {
+            setLoaded((n) => n + 1)
+            if (unchecked(asset))
+              void api.getAsset(asset.id).then(
+                (r) => setChecked(r),
+                () => undefined
+              )
+          }}
+        />
+        {/* Above the zoom bar, like the phone's note. */}
+        <div className="absolute right-3 bottom-14 left-3 flex justify-center">
+          <TooComplexLine asset={asset} loaded={loaded} />
+        </div>
+      </>
     )
   }
   return (

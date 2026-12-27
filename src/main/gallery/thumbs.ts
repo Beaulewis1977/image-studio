@@ -23,6 +23,7 @@ import { writeFileAtomic } from '../core/json-store'
 import { log } from '../core/logger'
 import { assertRealInside } from '../core/safe-paths'
 import { mayRemove, removeFile } from '../core/delete-check'
+import { SVG_CHECK } from '../media/svg-show'
 import { shortHash } from './query'
 
 export const THUMBS_DIR = 'thumbs'
@@ -45,6 +46,11 @@ export interface ThumbDeps {
   fileOf: (id: string) => Promise<{ path: string; mime: string } | null>
   /** A video's poster (its first frame, a PNG the app made when converting), or null. */
   posterOf?: (id: string) => Promise<string | null>
+  /**
+   * An animated SVG's first frame (a PNG; 1.14.0), or null: other SVGs have no
+   * thumbnail. One not checked yet is checked here (SvgShow.still).
+   */
+  svgStill?: (id: string, bytes: Uint8Array) => Promise<Uint8Array | null>
   asset: (id: string) => Asset | undefined
   assets: () => readonly Asset[]
   render: ThumbRenderer
@@ -159,11 +165,16 @@ export class ThumbnailService {
     this.d.onFileState(id, 'ok')
     const key = shortHash(`${f.path.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`)
     const out = this.pathFor(id, size, key)
+    // An SVG's picture from before the drawing limits changed (1.14.0) is
+    // served only once the SVG passed today's check: until then it's made as
+    // a new one is, and one that's too complex has none.
+    const svg = a.format.toLowerCase() === 'svg'
     if (
-      await stat(out).then(
+      (!svg || (a.svgDrawn?.check === SVG_CHECK && a.svgDrawn.ok)) &&
+      (await stat(out).then(
         (s) => s.size > 0,
         () => false
-      )
+      ))
     ) {
       this.stats.served++
       return out
@@ -171,9 +182,13 @@ export class ThumbnailService {
     // A video: its poster frame (thumbnails are always still images).
     const poster = a.media === 'video' ? await this.d.posterOf?.(id) : null
     if (a.media === 'video' && !poster) return null
-    if (!poster && !DECODABLE.has(a.format.toLowerCase())) return null
-    const bytes = await this.d.readFile(poster ?? f.path)
-    const webp = await this.d.render(bytes, poster ? 'image/png' : f.mime, size)
+    // An SVG that moves, or may (not checked yet).
+    const moves = svg && (!!a.animated || !a.svgDrawn) && !!this.d.svgStill
+    if (!poster && !moves && !DECODABLE.has(a.format.toLowerCase())) return null
+    const file = await this.d.readFile(poster ?? f.path)
+    const bytes = moves ? await this.d.svgStill!(id, file) : file
+    if (!bytes) return null
+    const webp = await this.d.render(bytes, poster || moves ? 'image/png' : f.mime, size)
     if (!webp.byteLength) throw new Error('The worker made an empty thumbnail')
     await assertRealInside(out, [this.dir])
     await mkdir(dirname(out), { recursive: true })

@@ -124,7 +124,8 @@ async function sendBytes<T>(path: string, bytes: Uint8Array, type: string): Prom
 }
 
 /** An image from the PC (the full file), with the token in the header. */
-async function imageBlob(id: string, kind: 'full' | 'download' = 'full'): Promise<Blob> {
+/** `pixels`: to decode here (an SVG comes as the PNG the PC checked and drew, 1.14.0). */
+async function imageBlob(id: string, kind: 'pixels' | 'download' = 'pixels'): Promise<Blob> {
   const res = await fetch(`/api/image/${encodeURIComponent(id)}/${kind}`, {
     headers: auth(),
     credentials: 'omit'
@@ -613,6 +614,7 @@ export const phoneApi: StudioApi = {
     await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
   },
   showImageInFolder: onPc('Show in folder'),
+  svgCode: onPc('View code'),
   // File access (Phase 12a) is on the PC only: the phone has no approved folders.
   fileFolders: async () => [],
   approveFolder: onPc('File access'),

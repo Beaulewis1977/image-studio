@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { copyFile, readFile, stat, writeFile } from 'node:fs/promises'
-import { safeSvgBytes } from './media/svg-safe'
+import { isSvgMime, safeSvgBytes, sanitizeSvg } from './media/svg-safe'
 import { FFMPEG_LINKS } from '@shared/ffmpeg-pin'
 import { basename, extname, isAbsolute } from 'node:path'
 import { clipboard, ClipboardItem, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
@@ -56,6 +56,9 @@ import type { SkillStore } from './skills/store'
 import { nameProblem, type SkillInput } from '@shared/skills'
 
 /** The providers' account parts (Settings → Providers & accounts), behind plain functions. */
+/** View code shows at most this much of an SVG (characters). */
+const SVG_CODE_MAX = 300_000
+
 export interface AccountDeps {
   /** The connection test (the provider's models list) for the key in use. */
   test: (provider: string) => Promise<ConnectionResult>
@@ -634,6 +637,16 @@ export function registerIpc(d: IpcDeps): void {
   handle('assets:lineage', (_e, id: unknown) =>
     lineageTree(d.db.assets.list(), checkId(id, 'image'))
   )
+
+  // View code (1.14.0): an SVG's cleaned code, as text to read.
+  handle('assets:svgCode', async (_e, id: unknown) => {
+    const a = asset(id)
+    const bytes = isSvgMime(a.mime) ? await readFile(a.path).catch(() => null) : null
+    if (!bytes) throw new Error('Its file isn’t available.')
+    const safe = sanitizeSvg(bytes)
+    if (!safe) throw new Error('That isn’t an SVG the app can read.')
+    return { code: safe.svg.slice(0, SVG_CODE_MAX), cut: safe.svg.length > SVG_CODE_MAX }
+  })
 
   handle('assets:copy', (_e, id: unknown) =>
     copyAsPicture(asset(id), {

@@ -125,6 +125,15 @@ export interface GalleryQuery {
   sort?: GallerySort
 }
 
+/**
+ * An SVG that's been checked and doesn't move, so it can be shown itself
+ * where nothing may move. One from before 1.14.0 isn't checked until it's
+ * first asked for: its still thumbnail shows until then (1.14.0).
+ */
+export function svgStaysStill(a: Pick<Asset, 'format' | 'animated' | 'svgDrawn'>): boolean {
+  return a.format === 'svg' && !!a.svgDrawn && !a.animated
+}
+
 /** What a grid tile needs (everything else loads in the detail panel). */
 export interface GalleryCard {
   id: string
@@ -135,6 +144,8 @@ export interface GalleryCard {
   media: 'image' | 'video' | 'audio' | 'document'
   durationMs?: number
   animated?: boolean
+  /** An SVG that's been checked and doesn't move: drawn live, sharp at any size (svgStaysStill). */
+  svgStill?: boolean
   favorite: boolean
   rating?: number
   createdAt: number
@@ -388,6 +399,7 @@ const CARD_KEYS = [
   'media',
   'durationMs',
   'animated',
+  'svgStill',
   'favorite',
   'rating',
   'createdAt',

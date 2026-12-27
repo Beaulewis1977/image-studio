@@ -3,6 +3,7 @@
 // Windows' animation effects off).
 
 import { useEffect, useState } from 'react'
+import type { Asset } from '@shared/entities'
 import { reducedMotion } from './utils'
 
 export interface Playback {
@@ -52,7 +53,18 @@ export function usePlayback(): Playback {
   }
 }
 
-/** Moves: an animated image or a video. */
-export function isMoving(a: { animated?: boolean; media?: string } | null | undefined): boolean {
-  return !!a && (!!a.animated || a.media === 'video')
+/**
+ * An SVG the window's record doesn't say was checked (one from before 1.14.0,
+ * the first time it's shown): whether it moves isn't known, so its still
+ * thumbnail is shown. Asking for that checks it: read the record again then.
+ */
+export function unchecked(a: Pick<Asset, 'format' | 'svgDrawn'> | null | undefined): boolean {
+  return a?.format === 'svg' && !a.svgDrawn
+}
+
+/** Moves: an animated image or a video (not an SVG whose notice is shown in its place). */
+export function isMoving(
+  a: { animated?: boolean; media?: string; svgDrawn?: { ok: boolean } } | null | undefined
+): boolean {
+  return !!a && (a.media === 'video' || (!!a.animated && a.svgDrawn?.ok !== false))
 }

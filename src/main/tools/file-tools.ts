@@ -100,7 +100,7 @@ interface Prepared {
 const sha = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex')
 const shaBytes = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
 /** A tag the file can't know (8 hex), not found in the body. */
-function tagFor(body: string): string {
+export function tagFor(body: string): string {
   for (;;) {
     const t = randomBytes(4).toString('hex')
     if (!body.includes(t)) return t

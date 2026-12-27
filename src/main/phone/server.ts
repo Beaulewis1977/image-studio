@@ -30,13 +30,13 @@ import { byteRange, videoSpan } from '../core/byte-range'
 
 export { byteRange }
 
-export type ImageKind = 'thumb-256' | 'thumb-512' | 'full' | 'download'
+export type ImageKind = 'thumb-256' | 'thumb-512' | 'full' | 'pixels' | 'download'
 
 export interface ServerDeps {
   registry: DeviceRegistry
   /** Calls a window IPC handler as the phone (only channels from rpc.ts reach this). */
   call(channel: string, args: unknown[]): Promise<unknown>
-  /** An image's bytes by id (thumbnail, full size, or the file to download), or undefined. */
+  /** An image's bytes by id (thumbnail, full size, pixels, or the file to download), or undefined. */
   image(
     id: string,
     kind: ImageKind
@@ -115,6 +115,10 @@ function csp(host: string): string {
     "object-src 'none'"
   ].join('; ')
 }
+
+/** An SVG's pixels were asked for (a copy to attach, the mask editor), and there are none. */
+export const NO_PIXELS =
+  'This SVG can’t be drawn (it may be too complex), so it can’t be attached or painted on.'
 
 export class HttpError extends Error {
   constructor(
@@ -579,10 +583,11 @@ export class PhoneServer {
     if (!limiter.take(d.id)) throw new HttpError(429, 'Too many changes. Wait a minute.')
   }
 
-  /** GET /api/image/<id>/<thumb-256|thumb-512|full|download>: only by id, only with a token. */
+  /** GET /api/image/<id>/<thumb-256|thumb-512|full|pixels|download>: only by id, only with a token. */
   private async image(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const d = this.device(req)
-    const m = /^\/api\/image\/([A-Za-z0-9-]{1,80})\/(thumb-256|thumb-512|full|download)$/.exec(path)
+    const m =
+      /^\/api\/image\/([A-Za-z0-9-]{1,80})\/(thumb-256|thumb-512|full|pixels|download)$/.exec(path)
     if (!m) throw new HttpError(404, 'Not found')
     const kind = m[2] as ImageKind
     // A video: only the bytes asked for, streamed from its file.
@@ -594,7 +599,11 @@ export class PhoneServer {
         return
       }
     }
-    const img = await this.deps.image(m[1], kind)
+    const img = await this.deps.image(m[1], kind).catch((err: unknown) => {
+      // An SVG the PC couldn't draw (too complex, say): said in the app's own words.
+      if (kind === 'pixels') throw new HttpError(422, NO_PIXELS)
+      throw err
+    })
     if (!img) throw new HttpError(404, 'That image isn’t there any more.')
     this.stillPaired(d)
     // Nothing in an image runs, even opened on its own (an SVG in a new tab):
@@ -622,7 +631,13 @@ export class PhoneServer {
     }
     this.reply(req, res, 200, img.body, img.type, {
       ...sandbox,
-      'Cache-Control': kind === 'download' ? 'no-store' : 'private, max-age=3600',
+      // An SVG is asked for again each time (1.14.0): what may be shown can change.
+      'Cache-Control':
+        kind === 'download' || kind === 'pixels'
+          ? 'no-store'
+          : img.type === 'image/svg+xml'
+            ? 'no-cache'
+            : 'private, max-age=3600',
       ...(kind === 'download'
         ? // A fixed name: an image's own name never goes into a header (the phone names the file itself).
           {

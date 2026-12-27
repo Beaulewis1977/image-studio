@@ -25,6 +25,7 @@ import {
   type Origin,
   type Shape
 } from '@shared/gallery'
+import { svgStaysStill } from '@shared/gallery'
 import { parentOf } from '../edits/lineage'
 
 export interface IndexSource {
@@ -281,6 +282,7 @@ export function runQuery(src: IndexSource, q: GalleryQuery): GalleryResult {
     if (a.height) c.height = a.height
     if (a.durationMs) c.durationMs = a.durationMs
     if (a.animated) c.animated = true
+    if (svgStaysStill(a)) c.svgStill = true
     if (a.rating) c.rating = a.rating
     if (a.costUsd !== undefined) c.costUsd = a.costUsd
     if (e.modelId) c.model = e.modelId

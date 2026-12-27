@@ -1,5 +1,6 @@
 // "What was sent" (Phase 14a): the words the panel and Copy details use.
 
+import { isCodeDrawing } from '@shared/chat'
 import type { Asset } from '@shared/entities'
 import type { SentRead, SentRef, SentSkill } from '@shared/sent'
 import { formatBytes } from '@shared/format'
@@ -44,6 +45,9 @@ export function sentPrompt(a: Asset): { text: string | null; from: string } {
     }
   if (s?.promptFrom === 'direct')
     return { text: a.prompt ?? null, from: 'Your exact words (Direct)' }
+  // A code drawing (1.14.0): your words went, and the SVG came back.
+  if (s?.promptFrom === 'tool' && isCodeDrawing(a) && a.tool?.name !== 'animate_svg')
+    return { text: a.prompt ?? null, from: 'Your words; the chat model drew it as SVG code' }
   if (s?.promptFrom === 'tool')
     return { text: a.prompt ?? null, from: 'Written by the chat model (the app’s image tool)' }
   if (s?.promptFrom === 'native')

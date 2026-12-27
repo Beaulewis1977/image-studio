@@ -304,7 +304,8 @@ Use Image Studio from your phone over your own [Tailscale](https://tailscale.com
 ### ffmpeg, animation and SVG
 
 - **Animated GIFs** from GPT-Image 2.6 Sunburst and Flare: pick GIF as the format, then frames (2–16) and frame length. It may need OpenAI's GIF preview access on your account. Animations play with a Pause button, and start paused when Windows' animation effects are off.
-- **SVG** output from GPT-Image 2.6; every SVG is cleaned (no scripts, no links out) when it's saved and shown only as a picture. **Animate…** has the chat model write an animated SVG.
+- **Code art** (from 1.14): in Chat mode, pick **Code drawing (SVG)** at the top of the Create picker's Image tab, and your chat model draws pictures and animations itself, as SVG code. Ask for a change ("make the sun bigger") and only that part changes; every version is kept. It costs the chat model's text tokens only, and the estimate counts the most a drawing can use. **Change this drawing…** on a card picks an earlier one, **View code** shows its code, **Convert…** makes PNG, JPEG, WebP, GIF, MP4 or WebM, and **Save for print…** draws it sharp at the print's size.
+- **SVG** output from GPT-Image 2.6; every SVG is cleaned (no scripts, no links out) when it's saved and shown only as a picture. One that's too complex to draw safely is kept, and says **Too complex to preview**. **Animate…** has the chat model write an animated SVG.
 - **Convert / Edit** (an image's menu, the gallery, the viewer): free, on your PC with ffmpeg; the result is always a new image.
   - GIF, animated WebP, APNG, MP4 (H.264, Windows' own encoder), WebM (VP9 or AV1), and still PNG, JPEG, WebP and AVIF;
   - resize, crop, rotate, flip, letterbox; trim, speed, reverse, boomerang, smoothing, fades; brightness, contrast, saturation, black and white, sharpen, blur;

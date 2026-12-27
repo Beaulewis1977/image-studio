@@ -216,7 +216,8 @@ export function planOf(r: Recipe, ins: PlanInput[]): Plan {
   } else {
     const s = r.svg!
     w = s.width
-    h = Math.max(1, Math.round((s.width * first.height) / Math.max(1, first.width)))
+    // (Its own shape may be under a pixel wide: a viewBox of 0.5 × 0.25.)
+    h = Math.max(1, Math.round((s.width * first.height) / (first.width || 1)))
     dur = s.durationMs
     fps = s.fps
     moving = dur > 0

@@ -27,6 +27,14 @@ import { toast } from 'sonner'
 import { Badge } from '../ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
+/** The Create picker's "Code drawing" row (1.14.0; only where the composer passes it). */
+export interface CodeDrawingChoice {
+  on: boolean
+  onPick: () => void
+}
+
+const CODE_DRAWING = 'Code drawing (SVG)'
+
 const KIND_LABEL: Record<ModelKind, string> = { chat: 'Chat', image: 'Image', video: 'Video' }
 
 function Item({
@@ -188,7 +196,8 @@ export function ModelPicker({
   className,
   align = 'start',
   prefix,
-  effort
+  effort,
+  codeDrawing
 }: {
   /** One kind (Settings), or ['image', 'video'] for the Create picker. */
   kinds: ModelKind[]
@@ -202,6 +211,7 @@ export function ModelPicker({
   prefix?: string
   /** The Chat picker's reasoning effort (only where the composer passes it). */
   effort?: EffortChoice
+  codeDrawing?: CodeDrawingChoice
 }) {
   const catalog = useCatalog()
   const prefs = useApp((s) => s.settings.pickers)
@@ -240,8 +250,10 @@ export function ModelPicker({
       ? defaultEffortLabel(efforts)
       : effortLabel(effort!.value)
     : null
+  // A code drawing: the image and video models picked aren't used.
+  const drawing = !!codeDrawing?.on
   // A chosen model that's hidden or not available (1.9.0): messages with it won't send.
-  const swaps = kinds
+  const swaps = (drawing ? [] : kinds)
     .filter((k): k is 'chat' | 'image' => k === 'chat' || k === 'image')
     .flatMap((k) => {
       const note = unusableNote(catalog, current(k), k)
@@ -249,7 +261,12 @@ export function ModelPicker({
     })
   const summary =
     (prefix ? `${prefix}: ` : '') +
-    [...kinds.map((k) => (k === 'video' && !current('video') ? null : label(k))), effortText]
+    [
+      ...(drawing
+        ? [CODE_DRAWING]
+        : kinds.map((k) => (k === 'video' && !current('video') ? null : label(k)))),
+      effortText
+    ]
       .filter(Boolean)
       .join(' · ')
 
@@ -268,6 +285,14 @@ export function ModelPicker({
     )
   }
   const items = result.groups.flatMap((g) => g.items)
+  const drawRow =
+    !!codeDrawing &&
+    tab === 'image' &&
+    `${CODE_DRAWING} drawn by your chat model`.toLowerCase().includes(query.trim().toLowerCase())
+  const pickDrawing = (): void => {
+    codeDrawing?.onPick()
+    setOpen(false)
+  }
 
   return (
     <Popover
@@ -352,6 +377,7 @@ export function ModelPicker({
               if (e.key === 'Enter') {
                 const first = items.find((i) => !i.unavailable)
                 if (first) pick(tab, first.ref)
+                else if (drawRow) pickDrawing()
               }
             }}
           />
@@ -361,6 +387,31 @@ export function ModelPicker({
           aria-label={`${KIND_LABEL[tab]} models`}
           className="max-h-[360px] overflow-y-auto p-1"
         >
+          {drawRow && (
+            <div
+              role="option"
+              aria-selected={drawing}
+              tabIndex={-1}
+              data-code-drawing
+              onClick={pickDrawing}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  pickDrawing()
+                }
+              }}
+              className={cn(
+                'cursor-default rounded-md px-2 py-1.5 text-[13px] outline-none hover:bg-hover focus:bg-hover',
+                drawing && 'bg-selected'
+              )}
+            >
+              <div className="font-medium">{CODE_DRAWING}</div>
+              <div className="text-2xs text-muted-foreground">
+                Drawn by your chat model, text tokens only: pictures and animations you can change
+                part by part
+              </div>
+            </div>
+          )}
           {result.groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.title} data-picker-group={g.id}>
               <div className="px-2 pt-2 pb-1 text-2xs font-medium tracking-wide text-subtle-foreground uppercase">
@@ -370,14 +421,16 @@ export function ModelPicker({
                 <Item
                   key={`${g.id}:${i.key}`}
                   item={i}
-                  selected={refKey(i.ref) === (current(tab) ? refKey(current(tab)!) : '')}
+                  selected={
+                    !drawing && refKey(i.ref) === (current(tab) ? refKey(current(tab)!) : '')
+                  }
                   onPick={() => pick(tab, i.ref)}
                   onStar={() => star(i.ref, !i.favorite)}
                 />
               ))}
             </div>
           ))}
-          {!result.groups.length && (
+          {!result.groups.length && !drawRow && (
             <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
               {query
                 ? 'No models match.'

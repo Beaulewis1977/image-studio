@@ -72,6 +72,13 @@ export interface TurnInfo {
   gifTool?: boolean
   /** A message sent as "Animate SVG" (animate_svg is offered). */
   animate?: boolean
+  /** A code drawing (1.14.0): only the drawing tools are offered. */
+  draw?: boolean
+  /**
+   * The code drawing a message changes, with the code the chat model was sent
+   * (edit_svg changes exactly this text). Absent: there's none in the chat.
+   */
+  drawFrom?: { assetId: string; handle: string; name: string; svg: string }
   /** Sent from the phone (convert_media isn't offered: the phone can't convert; nor the file tools). */
   phone?: boolean
   /** A "Write the prompt" message (Phase 14b): no file tools (Phase 12b). */
@@ -310,6 +317,10 @@ export interface ToolPlugin<A = unknown> {
    * other call.
    */
   detach?: boolean
+  /** Its arguments can be very long (ToolDef.longInput). */
+  longInput?: boolean
+  /** A drawing tool (1.14.0): offered for a code drawing only, where nothing else is. */
+  draws?: boolean
   /**
    * Offered in General mode too (Phase 11 offers no tool there; Phase 12's
    * file tools will set this). Absent: never offered in General mode.
